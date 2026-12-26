@@ -75,6 +75,7 @@ class Message {
       MediaKind.photo => 'Photo',
       MediaKind.voice => 'Voice message',
       MediaKind.file => media!.name,
+      MediaKind.video => 'Video',
     };
     final text = body.replaceAll('\n', ' ');
     return what.isEmpty

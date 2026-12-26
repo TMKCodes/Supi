@@ -77,7 +77,10 @@ class Safe {
 
   /// [what] says what this is and where it belongs. Opening takes the same, so
   /// nobody can swap two of them.
-  Uint8List seal(String what, List<int> plain) {
+  Uint8List seal(String what, List<int> plain) => sealWith(pen(), what, plain);
+
+  /// The pen in use, for [sealWith] on another core.
+  (Uint8List id, Uint8List key) pen() {
     var id = _penId;
     if (id == null) {
       id = randomBytes(8);
@@ -87,16 +90,28 @@ class Safe {
       _penId = id;
       if (locked) _penTimer = Timer(penLife, dropPen);
     }
-    return Uint8List.fromList([
-      ...id,
-      ...Quantum.seal(_pens[toHex(id)]!, what, plain),
-    ]);
+    return (id, _pens[toHex(id)]!);
   }
+
+  static Uint8List sealWith(
+    (Uint8List id, Uint8List key) pen,
+    String what,
+    List<int> plain,
+  ) => Uint8List.fromList([...pen.$1, ...Quantum.seal(pen.$2, what, plain)]);
+
+  static Uint8List openWith(Uint8List key, String what, Uint8List sealed) =>
+      Quantum.open(key, what, sealed.sublist(8));
 
   Uint8List sealText(String what, String text) => seal(what, utf8.encode(text));
 
   /// Null while locked. Throws a [FormatException] if somebody changed it.
   Uint8List? open(String what, Uint8List sealed) {
+    final key = penOf(sealed);
+    return key == null ? null : openWith(key, what, sealed);
+  }
+
+  /// What opens [sealed]. Null while locked.
+  Uint8List? penOf(Uint8List sealed) {
     if (sealed.length < 8) throw const FormatException('too short');
     final id = Uint8List.sublistView(sealed, 0, 8);
     var pen = _pens[toHex(id)];
@@ -109,7 +124,7 @@ class Safe {
       if (box == null) throw const FormatException('no pen');
       pen = _pens[toHex(id)] = _openPen(priv, id, box as Uint8List);
     }
-    return Quantum.open(pen, what, sealed.sublist(8));
+    return pen;
   }
 
   static bool _same(Uint8List a, Uint8List b) {

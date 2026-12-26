@@ -14,6 +14,7 @@ import 'call.dart';
 import 'common.dart';
 import 'emoji.dart';
 import 'home.dart';
+import 'film.dart';
 import 'media.dart';
 import 'people.dart';
 import 'theme.dart';
@@ -136,6 +137,36 @@ class _ChatPageState extends State<ChatPage> with WidgetsBindingObserver {
     }
   }
 
+  Future<void> _sendLarge(
+    Media media,
+    Stream<List<int>> data,
+    String caption,
+  ) async {
+    if (!mounted) return;
+    final re = replyTo;
+    setState(() => replyTo = null);
+    try {
+      await withProgress(
+        context,
+        'Encrypting',
+        (report, stopped) => engine.sendLarge(
+          widget.id,
+          media,
+          data,
+          caption: caption,
+          replyTo: re,
+          onProgress: (p) {
+            report(p);
+            return !stopped();
+          },
+        ),
+      );
+      if (scroll.hasClients) scroll.jumpTo(0);
+    } catch (_) {
+      if (mounted) toast(context, 'That could not be sent. Try again.');
+    }
+  }
+
   Future<void> _record() async {
     if (calls.busy) {
       return toast(context, 'Voice messages have to wait until the call ends.');
@@ -245,6 +276,14 @@ class _ChatPageState extends State<ChatPage> with WidgetsBindingObserver {
               ),
             ),
             actions: [
+              if (group == null)
+                IconButton(
+                  tooltip: 'Video call',
+                  onPressed: note.recording == true
+                      ? null
+                      : () => startCall(context, chat.id, video: true),
+                  icon: const Icon(Icons.videocam_outlined),
+                ),
               if (group?.active ?? true)
                 IconButton(
                   tooltip: group == null ? 'Call' : 'Group call',
@@ -382,7 +421,7 @@ class _ChatPageState extends State<ChatPage> with WidgetsBindingObserver {
                     width: 48,
                     height: 48,
                   ),
-                  onPressed: () => attach(context, _sendMedia),
+                  onPressed: () => attach(context, _sendMedia, _sendLarge),
                   icon: const Icon(Icons.add),
                 ),
                 Expanded(

@@ -27,6 +27,7 @@
     <application
         android:label="Supi"
         android:allowBackup="false"
+        android:networkSecurityConfig="@xml/network"
         android:fullBackupContent="false"
         android:dataExtractionRules="@xml/data_extraction_rules"
         android:name="${applicationName}"

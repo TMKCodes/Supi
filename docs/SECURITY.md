@@ -75,12 +75,26 @@ message. The recipient forgets the key after collecting.
 - Attachments are stored inside the encrypted database and are deleted with
   their message. Sealed pieces stay on relays until they expire.
 - The number of pieces tells a relay roughly how large an attachment is.
+- Attachments over 2 MB, and all videos, are cut into pieces of 22 KB. Their message
+  carries one random secret, from which the key and the mailboxes follow, and a
+  hash that every piece is checked against. A mailbox holds at most 67 pieces.
+  These envelopes skip the NIP-44 step, whose elliptic curve would add nothing to
+  that secret. A relay can tell them from messages.
+- The pieces go to at most two of each recipient's relays. Nothing over 10 MB is
+  collected until the recipient taps it.
+- Videos are recorded anew before sending, which removes location and camera
+  details. The unencrypted copy made for this lies in the app's private cache until
+  the video is stored.
+- To play a video, Supi hands it to the phone's player over an address inside the
+  phone, so it is never written to a file unencrypted. Other apps can reach that
+  address, but not the video without its random path.
 - Received photos must be JPEG and at most 4096 pixels a side. They are still
-  decoded by the phone's own image code, as in other messengers.
+  decoded by the phone's own image code, as in other messengers. So are videos.
 
 ## Calls
 
-Sound goes directly from phone to phone over WebRTC. No server carries it. The
+Sound and picture go directly from phone to phone over WebRTC whenever a direct path
+exists. The
 messages that set up a call are ordinary encrypted messages.
 
 - **Whoever you call or answer learns your IP address**, which reveals your network
@@ -90,13 +104,27 @@ messages that set up a call are ordinary encrypted messages.
 - To find a path, each phone asks `stun.nextcloud.com` and `stun.cloudflare.com`
   for its public address when it calls or answers. They see that address and the
   time, not who is called.
-- WebRTC's own encryption (DTLS-SRTP) relies on elliptic curves. Each sound frame
-  is therefore first encrypted with AES-GCM under a random key, one per direction,
+- **When there is no direct path**, a relay can pass the call on, if one of the two
+  phones uses a relay that offers this. The public relays Supi starts with do not. The
+  caller asks for a password that works for one connection and a day, and sends it
+  inside the encrypted message that starts the call. Such a relay sees both IP
+  addresses, the time and the amount of data, but only encrypted packets. Both phones
+  register there at the start of each call, so it learns of calls that end up direct
+  as well.
+- A relay passes packets only between two phones that both signed in to it with such
+  a password, so it cannot be used to reach other computers.
+- WebRTC's own encryption (DTLS-SRTP) relies on elliptic curves. Each frame of
+  sound and picture is therefore first encrypted with AES-GCM under a random key, one per direction,
   that travels inside a message with the quantum resistant layer. The fingerprint
   of the WebRTC certificate travels the same way, so nobody in between can take
   part without breaking those messages. Frames that fail are dropped, not played.
+- A few bytes at the start of each picture frame, which hold its type and
+  size, have only WebRTC's own encryption.
+- The camera is off until the user starts or answers a call with it, or turns it on.
+  It pauses while Supi is not on the screen. Each time it is first used in a call,
+  black pictures without the extra encryption may be sent until that is set up.
 - The network can see that two addresses exchange a steady stream, for how long,
-  and that it looks like a call.
+  that it looks like a call, and from the amount, whether it has a picture.
 - An incoming call shows the caller's name over the lock screen. Only the call page
   may appear there. The notification hides the name if the phone hides private
   content.
@@ -176,6 +204,7 @@ What it cannot do:
 | | Content | Your contacts | Your IP address | Timing and size |
 | --- | --- | --- | --- | --- |
 | Relay | No | No names or keys | **Yes** | **Yes**, size rounded up |
+| Relay that passes on calls | No | Two IP addresses that call each other | **Yes** | **Yes** |
 | Network provider | No | No | Yes | Yes, and which relays |
 | Contact | Yes | No | In a call, or if they run a relay you use | Yes |
 | Address lookup server | No | No | When you call or answer | Time of calls |

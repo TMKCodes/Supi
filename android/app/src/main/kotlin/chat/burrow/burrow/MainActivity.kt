@@ -4,6 +4,7 @@ import android.content.Context
 import android.content.Intent
 import android.os.Build
 import android.os.Bundle
+import android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON
 import android.view.WindowManager.LayoutParams.FLAG_SECURE
 import android.view.WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED
 import android.view.WindowManager.LayoutParams.FLAG_TURN_SCREEN_ON
@@ -17,6 +18,7 @@ class MainActivity : FlutterActivity() {
         // Protected until the stored preference has been read.
         secure(Core.secure)
         overLock(CallPhone.overLock)
+        bright(CallPhone.isBright)
         if (savedInstanceState == null) openChat(intent)
     }
 
@@ -54,6 +56,10 @@ class MainActivity : FlutterActivity() {
 
     fun secure(on: Boolean) {
         if (on) window.addFlags(FLAG_SECURE) else window.clearFlags(FLAG_SECURE)
+    }
+
+    fun bright(on: Boolean) {
+        if (on) window.addFlags(FLAG_KEEP_SCREEN_ON) else window.clearFlags(FLAG_KEEP_SCREEN_ON)
     }
 
     /** Lets a call, and only a call, be seen without unlocking the phone. */

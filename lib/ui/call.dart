@@ -10,7 +10,7 @@ import 'home.dart';
 import 'theme.dart';
 
 /// Calls [contact], or explains why that is not possible yet.
-void startCall(BuildContext context, String contact) {
+void startCall(BuildContext context, String contact, {bool video = false}) {
   final engine = EngineScope.of(context);
   if (calls.busy) return toast(context, 'You are already in a call.');
   if (!engine.isQuantumSafe(contact)) {
@@ -21,7 +21,7 @@ void startCall(BuildContext context, String contact) {
   }
   unawaited(VoicePlayer.instance.stop());
   FocusManager.instance.primaryFocus?.unfocus();
-  unawaited(calls.start(contact));
+  unawaited(calls.start(contact, video: video));
 }
 
 /// Rings the whole group, or joins the call that is on in it.
@@ -80,6 +80,8 @@ String _status(Call c) => switch (c.stage) {
   CallStage.incoming =>
     c.isGroup
         ? 'Group call from ${calls.callerName(c)}'
+        : c.isVideo
+        ? 'Incoming video call'
         : 'Incoming voice call',
   CallStage.connecting => 'Connecting…',
   CallStage.talking => _clock(c.length),
@@ -213,6 +215,7 @@ class CallPage extends StatelessWidget {
   Widget build(BuildContext context) {
     final Engine engine = EngineScope.of(context);
     final verified = engine.contact(call.chat)?.verified ?? false;
+    if (call.hasPicture) return _Seen(call, verified: verified);
     return Scaffold(
       body: SafeArea(
         child: LayoutBuilder(
@@ -271,10 +274,22 @@ class CallPage extends StatelessWidget {
                           ),
                         ),
                       ),
+                      if (call.hint != null)
+                        Padding(
+                          padding: const EdgeInsets.only(top: 12),
+                          child: Semantics(
+                            liveRegion: true,
+                            child: Text(
+                              call.hint!,
+                              textAlign: TextAlign.center,
+                              style: context.type.bodyMedium,
+                            ),
+                          ),
+                        ),
                       if (call.isGroup && call.peers.isNotEmpty) _People(call),
                       const Spacer(flex: 2),
                       const SizedBox(height: 24),
-                      _buttons(context),
+                      CallButtons(call),
                     ],
                   ),
                 ),
@@ -285,8 +300,142 @@ class CallPage extends StatelessWidget {
       ),
     );
   }
+}
 
-  Widget _buttons(BuildContext context) {
+/// The other person over the whole page, and oneself in a corner.
+class _Seen extends StatelessWidget {
+  const _Seen(this.call, {required this.verified});
+
+  final Call call;
+  final bool verified;
+
+  @override
+  Widget build(BuildContext context) {
+    final line = call.line!;
+    const white = Colors.white;
+    return Theme(
+      data: burrowTheme(Brightness.dark),
+      child: Builder(
+        builder: (context) => Scaffold(
+          backgroundColor: Colors.black,
+          body: Stack(
+            fit: StackFit.expand,
+            children: [
+              if (call.theirCamera && call.stage != CallStage.connecting)
+                Semantics(
+                  container: true,
+                  label: 'Video of ${call.name}',
+                  child: line.picture(mine: false),
+                )
+              else
+                Center(child: Avatar(call.chat, size: 144)),
+              // Keeps the words readable on any picture.
+              const IgnorePointer(
+                child: DecoratedBox(
+                  decoration: BoxDecoration(
+                    gradient: LinearGradient(
+                      begin: Alignment.topCenter,
+                      end: Alignment.bottomCenter,
+                      stops: [0, 0.2, 0.7, 1],
+                      colors: [
+                        Color(0xa6000000),
+                        Color(0x00000000),
+                        Color(0x00000000),
+                        Color(0xa6000000),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+              SafeArea(
+                child: Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 8, 16, 24),
+                  child: Column(
+                    children: [
+                      Row(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          IconButton(
+                            color: white,
+                            onPressed: () => calls.show(false),
+                            // A tooltip cannot be shown above the app's pages.
+                            icon: const Icon(
+                              Icons.expand_more,
+                              semanticLabel: 'Back to chats',
+                            ),
+                          ),
+                          const SizedBox(width: 4),
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Row(
+                                  children: [
+                                    Flexible(
+                                      child: Text(
+                                        call.name,
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: context.type.titleLarge!
+                                            .copyWith(color: white),
+                                      ),
+                                    ),
+                                    if (verified) ...[
+                                      const SizedBox(width: 6),
+                                      const VerifiedMark(),
+                                    ],
+                                  ],
+                                ),
+                                _Ticking(
+                                  (context) => Text(
+                                    call.hint ?? _status(call),
+                                    style: context.type.bodyMedium!.copyWith(
+                                      color: white,
+                                      fontFeatures: const [
+                                        FontFeature.tabularFigures(),
+                                      ],
+                                    ),
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                          if (call.showsMe)
+                            Semantics(
+                              container: true,
+                              label: 'Your own video',
+                              child: ClipRRect(
+                                borderRadius: BorderRadius.circular(12),
+                                child: SizedBox(
+                                  width: 96,
+                                  height: 136,
+                                  child: line.picture(mine: true),
+                                ),
+                              ),
+                            ),
+                        ],
+                      ),
+                      const Spacer(),
+                      CallButtons(call),
+                    ],
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class CallButtons extends StatelessWidget {
+  const CallButtons(this.call, {super.key});
+
+  final Call call;
+
+  @override
+  Widget build(BuildContext context) {
     final red = context.colors.error, onRed = context.colors.onError;
     if (call.isOver) return const SizedBox(height: 104);
     if (call.stage == CallStage.incoming) {
@@ -294,9 +443,17 @@ class CallPage extends StatelessWidget {
         mainAxisAlignment: MainAxisAlignment.spaceAround,
         children: [
           _Round('Decline', Icons.call_end, calls.hangUp, red, onRed),
+          if (call.isVideo)
+            _Round(
+              'Camera off',
+              Icons.videocam_off,
+              () => calls.answer(camera: false),
+              context.colors.surfaceContainerHighest,
+              context.colors.onSurface,
+            ),
           _Round(
             'Answer',
-            Icons.call,
+            call.isVideo ? Icons.videocam : Icons.call,
             calls.answer,
             context.hues.verified,
             context.colors.surface,
@@ -318,6 +475,16 @@ class CallPage extends StatelessWidget {
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         toggle('Speaker', Icons.volume_up, call.speaker, calls.speaker),
+        if (!call.isGroup)
+          toggle('Camera', Icons.videocam, call.camera, calls.camera),
+        if (call.showsMe)
+          _Round(
+            'Turn',
+            Icons.cameraswitch_outlined,
+            calls.flip,
+            context.colors.surfaceContainerHighest,
+            context.colors.onSurface,
+          ),
         toggle('Mute', Icons.mic_off, call.muted, calls.mute),
         _Round('Hang up', Icons.call_end, calls.hangUp, red, onRed),
       ],
@@ -343,36 +510,51 @@ class _Round extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => Expanded(
-    child: Semantics(
-      button: true,
-      toggled: on,
-      label: label,
-      onTap: act,
-      excludeSemantics: true,
-      child: GestureDetector(
-        behavior: HitTestBehavior.opaque,
+    child: Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 4),
+      child: Semantics(
+        button: true,
+        toggled: on,
+        label: label,
         onTap: act,
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Material(
-              color: color,
-              shape: const CircleBorder(),
-              clipBehavior: Clip.antiAlias,
-              child: InkWell(
-                onTap: act,
-                child: SizedBox.square(
-                  dimension: 72,
-                  child: Icon(icon, size: 30, color: onColor),
+        excludeSemantics: true,
+        child: GestureDetector(
+          behavior: HitTestBehavior.opaque,
+          onTap: act,
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Material(
+                color: color,
+                shape: const CircleBorder(),
+                clipBehavior: Clip.antiAlias,
+                child: InkWell(
+                  onTap: act,
+                  // Up to five fit next to each other.
+                  child: ConstrainedBox(
+                    constraints: const BoxConstraints(maxWidth: 72),
+                    child: AspectRatio(
+                      aspectRatio: 1,
+                      child: Icon(icon, size: 28, color: onColor),
+                    ),
+                  ),
                 ),
               ),
-            ),
-            const SizedBox(height: 10),
-            FittedBox(
-              fit: BoxFit.scaleDown,
-              child: Text(label, maxLines: 1, style: context.type.labelLarge),
-            ),
-          ],
+              const SizedBox(height: 10),
+              FittedBox(
+                fit: BoxFit.scaleDown,
+                // Else short words would end up larger than long ones.
+                child: MediaQuery.withClampedTextScaling(
+                  maxScaleFactor: 1.2,
+                  child: Text(
+                    label,
+                    maxLines: 1,
+                    style: context.type.labelLarge,
+                  ),
+                ),
+              ),
+            ],
+          ),
         ),
       ),
     ),

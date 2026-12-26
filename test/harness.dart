@@ -51,8 +51,11 @@ class Device {
   ];
 }
 
-Future<MiniRelay> startRelay({bool auth = true}) async {
-  final r = await MiniRelay.start(requireAuth: auth);
+Future<MiniRelay> startRelay({bool auth = true, bool calls = false}) async {
+  final r = await MiniRelay.start(
+    requireAuth: auth,
+    forwardPort: calls ? 0 : null,
+  );
   addTearDown(r.stop);
   return r;
 }
@@ -86,6 +89,11 @@ Future<void> befriend(Device a, Device b) async {
 
 /// Takes the database back to version 4, before what people wrote was sealed.
 void unseal(Database db) {
+  db.execute('''
+    DROP TRIGGER media_gone;
+    DROP TABLE pieces;
+    ALTER TABLE media DROP COLUMN root;
+  ''');
   final s = Safe(db);
   for (final r in db.select('SELECT id, body FROM messages')) {
     db.execute('UPDATE messages SET body = ? WHERE id = ?', [

@@ -2,14 +2,24 @@ import 'dart:async';
 import 'dart:io' show Platform;
 import 'dart:typed_data';
 
+import 'package:flutter/widgets.dart' show Widget;
 import 'package:flutter_webrtc/flutter_webrtc.dart';
 
+import 'core/forwarder.dart';
 import 'core/nostr.dart';
+
+/// Opens a line that may carry a picture. It goes through the relay in [forward]
+/// only when there is no direct path.
+typedef OpenLine = Future<Line> Function(bool video, Forward? forward);
 
 /// The microphone may not be used.
 class NoMicrophone implements Exception {}
 
-/// The direct connection between two phones that carries the sound of a call.
+/// The camera may not be used, or something else is using it.
+class NoCamera implements Exception {}
+
+/// The direct connection between two phones that carries the sound of a call,
+/// and the picture if it was opened for that.
 abstract class Line {
   /// Encrypts what this phone sends. The other phone needs it.
   Uint8List get key;
@@ -28,15 +38,25 @@ abstract class Line {
   Future<void> settle(String answer);
 
   Future<void> setMuted(bool on);
-  Future<void> setSpeaker(bool on);
+
+  /// With [gently], a connected headset keeps the sound.
+  Future<void> setSpeaker(bool on, {bool gently = false});
+
+  /// Whether the other phone can show a picture too. Known once it has replied.
+  bool get hasVideo;
+  Future<void> setCamera(bool on);
+
+  /// Changes between the front and the back camera.
+  Future<void> flipCamera();
+  Widget picture({required bool mine});
   Future<void> close();
 }
 
-/// WebRTC, whose own encryption is set up with elliptic curves. Every sound
-/// frame is therefore first encrypted with a key that travelled inside a
+/// WebRTC, whose own encryption is set up with elliptic curves. Every frame of
+/// sound and picture is therefore first encrypted with a key that travelled inside a
 /// quantum resistant message.
 class WebRtcLine extends Line {
-  WebRtcLine._(this._pc, this._mic, this._keys, this._letGo);
+  WebRtcLine._(this._pc, this._mic, this._keys, this._letGo, this._video);
 
   /// These tell a phone its own public address, which is needed to find a path
   /// between two home networks. They learn that address and nothing else.
@@ -49,6 +69,9 @@ class WebRtcLine extends Line {
   final MediaStream _mic;
   final KeyProvider _keys;
   final Future<void> Function() _letGo;
+
+  /// Whether this line may carry a picture.
+  final bool _video;
   final _cryptors = <FrameCryptor>[];
   final _gathered = <Completer<void>>[];
   bool _closed = false;
@@ -56,11 +79,11 @@ class WebRtcLine extends Line {
   @override
   final Uint8List key = randomBytes(32);
 
-  /// Sound only. The library would otherwise also ask for video.
-  static Map<String, dynamic> _wanted({bool newPath = false}) => {
+  /// The library would always ask for video if this did not say otherwise.
+  Map<String, dynamic> _wanted({bool newPath = false}) => {
     'mandatory': {
       'OfferToReceiveAudio': true,
-      'OfferToReceiveVideo': false,
+      'OfferToReceiveVideo': _video,
       if (newPath) 'IceRestart': true,
     },
     'optional': <Object>[],
@@ -123,17 +146,17 @@ class WebRtcLine extends Line {
   static int _open = 0;
   static final _silenced = <WebRtcLine>[];
 
-  static Future<Line> open() async {
+  static Future<Line> open(bool video, Forward? forward) async {
     _open++;
     try {
-      return await _make();
+      return await _make(video, forward);
     } catch (_) {
       _open--;
       rethrow;
     }
   }
 
-  static Future<Line> _make() async {
+  static Future<Line> _make(bool video, Forward? forward) async {
     final letGo = await holdMicrophone();
     KeyProvider? keys;
     RTCPeerConnection? pc;
@@ -150,12 +173,18 @@ class WebRtcLine extends Line {
       pc = await createPeerConnection({
         'iceServers': [
           {'urls': addressServers},
+          if (forward != null)
+            {
+              'urls': ['turn:${forward.host}:${forward.port}?transport=udp'],
+              'username': forward.user,
+              'credential': forward.password,
+            },
         ],
         'sdpSemantics': 'unified-plan',
         'bundlePolicy': 'max-bundle',
         'rtcpMuxPolicy': 'require',
       });
-      final line = WebRtcLine._(pc, await _shared!, keys, letGo);
+      final line = WebRtcLine._(pc, await _shared!, keys, letGo, video);
       await line._prepare();
       return line;
     } catch (_) {
@@ -186,30 +215,148 @@ class WebRtcLine extends Line {
         default:
       }
     };
+    if (_video) {
+      await _mine.initialize();
+      await _theirs.initialize();
+      _pc.onTrack = (e) {
+        if (_closed || e.track.kind != 'video' || e.streams.isEmpty) return;
+        unawaited(
+          _theirs
+              .setSrcObject(stream: e.streams.first, trackId: e.track.id)
+              .catchError((Object _) {}),
+        );
+      };
+    }
     await _keys.setKey(participantId: 'me', index: 0, key: key);
-    final sender = await _pc.addTrack(_mic.getAudioTracks().first, _mic);
-    await _protect(
-      await frameCryptorFactory.createFrameCryptorForRtpSender(
-        participantId: 'me',
-        sender: sender,
-        algorithm: Algorithm.kAesGcm,
-        keyProvider: _keys,
-      ),
-    );
+    await _protectMine(await _pc.addTrack(_mic.getAudioTracks().first, _mic));
   }
+
+  Future<void> _protectMine(RTCRtpSender sender) async => _protect(
+    await frameCryptorFactory.createFrameCryptorForRtpSender(
+      participantId: 'me',
+      sender: sender,
+      algorithm: Algorithm.kAesGcm,
+      keyProvider: _keys,
+    ),
+  );
+
+  // --- picture -------------------------------------------------------------
+
+  final _mine = RTCVideoRenderer(), _theirs = RTCVideoRenderer();
+  RTCRtpSender? _sender;
+  MediaStream? _camera;
+  bool _front = true;
+  @override
+  bool hasVideo = false;
+
+  /// Replaced when trying this out on a computer.
+  static Future<MediaStream> Function() openCamera = () =>
+      navigator.mediaDevices.getUserMedia({
+        'audio': false,
+        'video': {
+          'facingMode': 'user',
+          'width': 640,
+          'height': 480,
+          'frameRate': 24,
+        },
+      });
+
+  /// Prepares the way for the picture, so that the camera can be turned on and
+  /// off later without agreeing on the connection again.
+  Future<void> _prepareVideo(RTCRtpSender sender) async {
+    _sender = sender;
+    final p = sender.parameters;
+    for (final e in p.encodings ?? const <RTCRtpEncoding>[]) {
+      e.maxBitrate = 1000000;
+    }
+    try {
+      await sender.setParameters(p);
+    } catch (_) {
+      // Then WebRTC decides by itself how much to send.
+    }
+    await _showCamera();
+  }
+
+  /// Whether what the camera sends is encrypted. That can only be set up once
+  /// there is a camera: the library crashes on a sender without a track.
+  bool _sealed = false;
+  Future<void> _showing = Future.value();
+
+  /// Sends what the camera sees now, or nothing. One at a time.
+  Future<void> _showCamera() =>
+      _showing = _showing.catchError((Object _) {}).then((_) async {
+        final sender = _sender;
+        if (sender == null) return;
+        final track = _camera?.getVideoTracks().firstOrNull;
+        if (track == null || _sealed) return sender.replaceTrack(track);
+        // Black until it is encrypted.
+        track.enabled = false;
+        await sender.replaceTrack(track);
+        try {
+          await _protectMine(sender);
+        } catch (_) {
+          await sender.replaceTrack(null);
+          rethrow;
+        }
+        _sealed = true;
+        track.enabled = true;
+      });
+
+  static bool _offersVideo(String sdp) =>
+      RegExp(r'^m=video [1-9]', multiLine: true).hasMatch(sdp);
+
+  @override
+  Future<void> setCamera(bool on) async {
+    if (!_video || _closed && on || on == (_camera != null)) return;
+    if (!on) {
+      final c = _camera!;
+      _camera = null;
+      await _each([
+        _showCamera,
+        () => _mine.setSrcObject(),
+        for (final t in c.getTracks()) t.stop,
+        c.dispose,
+      ]);
+      return;
+    }
+    final MediaStream c;
+    try {
+      c = await openCamera();
+    } catch (_) {
+      throw NoCamera();
+    }
+    _camera = c;
+    if (_closed) return setCamera(false);
+    _front = true;
+    await _mine.setSrcObject(stream: c);
+    await _showCamera();
+  }
+
+  @override
+  Future<void> flipCamera() async {
+    final t = _camera?.getVideoTracks().firstOrNull;
+    if (t != null) _front = await Helper.switchCamera(t);
+  }
+
+  @override
+  Widget picture({required bool mine}) => RTCVideoView(
+    mine ? _mine : _theirs,
+    // As in a mirror, but not what the back camera sees.
+    mirror: mine && _front,
+    objectFit: RTCVideoViewObjectFit.RTCVideoViewObjectFitCover,
+  );
 
   Future<void> _protect(FrameCryptor c) async {
     _cryptors.add(c);
     if (!await c.setKeyIndex(0) || !await c.setEnabled(true)) {
-      throw StateError('sound encryption did not start');
+      throw StateError('encryption did not start');
     }
   }
 
-  /// Must be done before a path exists, so that no sound is ever taken as is.
+  /// Must be done before a path exists, so that nothing is ever taken as is.
   Future<void> _openTheirs(Uint8List theirKey) async {
     await _keys.setKey(participantId: 'them', index: 0, key: theirKey);
     for (final r in await _pc.getReceivers()) {
-      if (r.track?.kind != 'audio') continue;
       await _protect(
         await frameCryptorFactory.createFrameCryptorForRtpReceiver(
           participantId: 'them',
@@ -231,12 +378,34 @@ class WebRtcLine extends Line {
   }
 
   @override
-  Future<String> offer() async => _describe(await _pc.createOffer(_wanted()));
+  Future<String> offer() async {
+    if (_video) {
+      final t = await _pc.addTransceiver(
+        kind: RTCRtpMediaType.RTCRtpMediaTypeVideo,
+        init: RTCRtpTransceiverInit(
+          direction: TransceiverDirection.SendRecv,
+          streams: [_mic],
+        ),
+      );
+      await _prepareVideo(t.sender);
+    }
+    return _describe(await _pc.createOffer(_wanted()));
+  }
 
   @override
   Future<String> answer(String offer, Uint8List theirKey) async {
     await _pc.setRemoteDescription(RTCSessionDescription(offer, 'offer'));
     await _openTheirs(theirKey);
+    if (_video && _offersVideo(offer)) {
+      for (final t in await _pc.getTransceivers()) {
+        if (t.receiver.track?.kind != 'video') continue;
+        await t.setDirection(TransceiverDirection.SendRecv);
+        await t.sender.setStreams([_mic]);
+        await _prepareVideo(t.sender);
+        hasVideo = true;
+        break;
+      }
+    }
     return _describe(await _pc.createAnswer(_wanted()));
   }
 
@@ -244,6 +413,7 @@ class WebRtcLine extends Line {
   Future<void> accept(String answer, Uint8List theirKey) async {
     await _openTheirs(theirKey);
     await settle(answer);
+    hasVideo = _video && _offersVideo(answer);
   }
 
   @override
@@ -268,7 +438,9 @@ class WebRtcLine extends Line {
   }
 
   @override
-  Future<void> setSpeaker(bool on) => Helper.setSpeakerphoneOn(on);
+  Future<void> setSpeaker(bool on, {bool gently = false}) => on && gently
+      ? Helper.setSpeakerphoneOnButPreferBluetooth()
+      : Helper.setSpeakerphoneOn(on);
 
   /// For tests: how much sound arrived and could be decrypted and played.
   Future<List<StatsReport>> stats() => _pc.getStats();
@@ -278,6 +450,8 @@ class WebRtcLine extends Line {
     if (_closed) return;
     _closed = true;
     onPath = null;
+    // Nobody waits for the other calls to end before the camera goes off.
+    await setCamera(false);
     await _silence();
     _silenced.add(this);
     if (--_open > 0) return;
@@ -302,6 +476,7 @@ class WebRtcLine extends Line {
   ]);
 
   Future<void> _end() => _each([
+    if (_video) ...[_mine.dispose, _theirs.dispose],
     for (final c in _cryptors) c.dispose,
     _pc.close,
     _pc.dispose,

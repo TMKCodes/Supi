@@ -314,7 +314,7 @@ void main() {
     expect(img.decodeJpg(jpg)!.getPixel(800, 10).g, greaterThan(240));
 
     final ab = b.engine.me, ba = a.engine.me;
-    await show(t, a.engine, PreviewPage((photo, jpg)));
+    await show(t, a.engine, PreviewPage(photo, bytes: jpg));
     await settle(t);
     await shoot(t, '17-preview');
     late String voice;
@@ -619,8 +619,8 @@ void main() {
       final x = Calls(
         supported: false,
         microphone: FakeLine.hold,
-        open: () async {
-          final l = FakeLine();
+        open: (video, _) async {
+          final l = FakeLine(video);
           made.add(l);
           return l;
         },
@@ -631,8 +631,8 @@ void main() {
 
     late Calls bens, cais;
     final mine = lines[calls] = [];
-    calls.replaceSound(() async {
-      final l = FakeLine();
+    calls.replaceSound((video, _) async {
+      final l = FakeLine(video);
       mine.add(l);
       return l;
     }, FakeLine.hold);
@@ -715,6 +715,172 @@ void main() {
       }
     });
   }, timeout: const Timeout(Duration(minutes: 2)));
+
+  testWidgets('video call', (t) async {
+    late Device a, b;
+    final mine = <FakeLine>[], theirs = <FakeLine>[];
+    final bens = Calls(
+      supported: false,
+      open: (video, _) async {
+        final l = FakeLine(video);
+        theirs.add(l);
+        return l;
+      },
+      microphone: FakeLine.hold,
+    );
+    calls.replaceSound((video, _) async {
+      final l = FakeLine(video);
+      mine.add(l);
+      return l;
+    }, FakeLine.hold);
+    await go(t, () async {
+      final relay = await startRelay();
+      a = Device('Aino', [relay.url]);
+      b = Device('Ben', [relay.url]);
+      await befriend(a, b);
+      calls.attach(a.engine);
+      bens.attach(b.engine);
+    });
+    await show(t, a.engine, ChatPage(b.engine.me));
+    await go(t, () async {
+      await bens.start(a.engine.me, video: true);
+      await until(() => calls.current?.stage == CallStage.incoming);
+    });
+    await settle(t);
+    expect(find.text('Incoming video call'), findsOneWidget);
+    await shoot(t, '70-video-incoming');
+    await t.tap(find.text('Camera off'));
+    await go(t, () async {
+      await until(() => theirs.single.theirs != null);
+      mine.single.onPath!(true);
+      theirs.single.onPath!(true);
+    });
+    await settle(t);
+    expect(find.bySemanticsLabel('Video of Ben'), findsOneWidget);
+    expect(find.bySemanticsLabel('Your own video'), findsNothing);
+    await t.tap(find.text('Camera'));
+    await go(t, () => until(() => bens.current!.theirCamera));
+    await settle(t);
+    expect(find.bySemanticsLabel('Your own video'), findsOneWidget);
+    await shoot(t, '71-video');
+    await t.tap(find.text('Turn'));
+    await settle(t);
+    expect(mine.single.flips, 1);
+    t.view.physicalSize = const Size(640, 1136);
+    t.platformDispatcher.textScaleFactorTestValue = 2;
+    await settle(t);
+    await shoot(t, '72-video-large');
+    t.view.physicalSize = const Size(1688, 780);
+    t.platformDispatcher.textScaleFactorTestValue = 1;
+    await settle(t);
+    await shoot(t, '73-video-wide');
+    t.view.physicalSize = const Size(780, 1688);
+    await go(t, () async {
+      await bens.camera();
+      await until(() => !calls.current!.theirCamera);
+    });
+    await settle(t);
+    await shoot(t, '74-video-only-me');
+    await t.tap(find.text('Camera'));
+    await settle(t);
+    // Back to how a voice call looks.
+    expect(find.bySemanticsLabel('Your own video'), findsNothing);
+    await shoot(t, '75-video-none');
+    await t.tap(find.text('Hang up'));
+    await go(t, () => until(() => bens.current?.isOver ?? true));
+    await t.pump(const Duration(seconds: 6));
+    await t.pumpWidget(const SizedBox());
+    await go(t, () async {
+      await calls.detach();
+      await bens.detach();
+      await a.goOffline();
+      await b.goOffline();
+    });
+  });
+
+  testWidgets('videos and big files in a chat', (t) async {
+    late Device a, b;
+    final still = img.encodeJpg(
+      img.fill(
+        img.Image(width: 400, height: 225),
+        color: img.ColorRgb8(90, 140, 120),
+      ),
+    );
+    final usual = autoLoadBytes;
+    autoLoadBytes = 2000000;
+    addTearDown(() => autoLoadBytes = usual);
+    Stream<List<int>> data(int n) => Stream.value(Uint8List(n)..[0] = 1);
+    await go(t, () async {
+      final relay = await startRelay();
+      a = Device('Aino', [relay.url]);
+      b = Device('Ben', [relay.url]);
+      await befriend(a, b);
+      final toA = a.engine.me;
+      await b.engine.sendLarge(
+        toA,
+        Media(
+          kind: MediaKind.video,
+          name: 'video.mp4',
+          size: 300000,
+          width: 1280,
+          height: 720,
+          seconds: 75,
+          poster: still,
+        ),
+        data(300000),
+        caption: 'The lake this morning',
+      );
+      await b.engine.sendLarge(
+        toA,
+        Media(
+          kind: MediaKind.video,
+          name: 'video.mp4',
+          size: 2100001,
+          width: 720,
+          height: 1280,
+          seconds: 190,
+        ),
+        data(2100001),
+      );
+      await b.engine.sendLarge(
+        toA,
+        const Media(kind: MediaKind.file, name: 'Plans.zip', size: 2100001),
+        data(2100001),
+      );
+      await until(
+        () => a.engine.messages(b.engine.me).where((m) => m.isLive).length == 3,
+        limit: const Duration(seconds: 40),
+      );
+      await until(
+        () => a.engine
+            .messages(b.engine.me)
+            .any((m) => m.media?.state == MediaState.ready),
+      );
+    });
+    await show(t, a.engine, ChatPage(b.engine.me));
+    expect(find.text('1:15'), findsOneWidget);
+    expect(find.text('3:10, 2.1 MB'), findsOneWidget);
+    expect(find.text('2.1 MB, tap to load'), findsOneWidget);
+    await shoot(t, '80-videos');
+    await t.tap(find.text('2.1 MB, tap to load'));
+    await go(
+      t,
+      () => until(
+        () => a.engine
+            .messages(b.engine.me)
+            .any((m) => (a.engine.progress(m.id) ?? 0) > 0.2),
+        limit: const Duration(seconds: 30),
+      ),
+    );
+    await settle(t);
+    expect(find.textContaining('loading'), findsOneWidget);
+    await shoot(t, '81-loading');
+    await t.pumpWidget(const SizedBox());
+    await go(t, () async {
+      await a.goOffline();
+      await b.goOffline();
+    });
+  }, timeout: const Timeout(Duration(minutes: 3)));
 
   testWidgets('emoji and own name', (t) async {
     late Device a, b;
@@ -937,10 +1103,10 @@ void main() {
     // A call can be taken, and does not open anything.
     final bens = Calls(
       supported: false,
-      open: () async => FakeLine(),
+      open: (video, _) async => FakeLine(),
       microphone: FakeLine.hold,
     );
-    calls.replaceSound(() async => FakeLine(), FakeLine.hold);
+    calls.replaceSound((video, _) async => FakeLine(), FakeLine.hold);
     bens.attach(b.engine);
     await go(t, () async {
       await bens.start(ba);
@@ -1031,10 +1197,10 @@ void main() {
     // The interface belongs to Aino. Ben's phone runs beside it.
     final bens = Calls(
       supported: false,
-      open: () async => other = FakeLine(),
+      open: (video, _) async => other = FakeLine(),
       microphone: FakeLine.hold,
     );
-    calls.replaceSound(() async => line = FakeLine(), FakeLine.hold);
+    calls.replaceSound((video, _) async => line = FakeLine(), FakeLine.hold);
     await go(t, () async {
       final relay = await startRelay();
       a = Device('Aino', [relay.url]);

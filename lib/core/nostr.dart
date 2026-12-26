@@ -273,19 +273,25 @@ int _nowSeconds() => DateTime.now().millisecondsSinceEpoch ~/ 1000;
 /// Seals [plaintext] for [mailbox], signed by a key that is used only once.
 NostrEvent wrap(String plaintext, String mailbox) {
   final once = NostrKey.generate();
+  return envelope(
+    Nip44.encrypt(plaintext, Nip44.conversationKey(once.priv, mailbox)),
+    mailbox,
+    once: once,
+  );
+}
+
+/// An event for [mailbox] with [content] that is already encrypted.
+NostrEvent envelope(String content, String mailbox, {NostrKey? once}) {
   final now = _nowSeconds();
   return NostrEvent.sign(
-    once,
+    once ?? NostrKey.generate(),
     kind: giftWrapKind,
     createdAt: now - _rng.nextInt(timestampJitter.inSeconds),
     tags: [
       ['p', mailbox],
       ['expiration', '${now + relayRetention.inSeconds}'],
     ],
-    content: Nip44.encrypt(
-      plaintext,
-      Nip44.conversationKey(once.priv, mailbox),
-    ),
+    content: content,
   );
 }
 

@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
 
+import 'forwarder.dart';
 import 'nostr.dart';
 
 /// Relays run by independent operators. Each new profile picks a few at random
@@ -98,12 +99,16 @@ class RelayPool {
 
   /// Completes true as soon as one relay stores the event. The remaining relays
   /// still receive it.
-  Future<bool> publish(List<String> relays, NostrEvent e) {
+  Future<bool> publish(
+    List<String> relays,
+    NostrEvent e, {
+    Duration patience = _Conn.patience,
+  }) {
     if (relays.isEmpty || _closed) return Future.value(false);
     final done = Completer<bool>();
     var left = relays.length;
     for (final url in relays) {
-      _conn(url).publish(e).then((ok) {
+      _conn(url).publish(e, patience).then((ok) {
         left--;
         if (!done.isCompleted && (ok || left == 0)) done.complete(ok);
       });
@@ -115,6 +120,19 @@ class RelayPool {
   /// not be asked.
   Future<List<NostrEvent>?> collect(String relay, NostrKey box) =>
       _closed ? Future.value() : _conn(relay).collect(box);
+
+  /// A way for a call through the first of [relays] that offers one. Does not
+  /// hold up the call for long.
+  Future<Forward?> forward(List<String> relays) async {
+    if (_closed) return null;
+    final all = [for (final r in relays) _conn(r).forward()];
+    final end = Future<Forward?>.delayed(const Duration(milliseconds: 1500));
+    for (final f in all) {
+      final got = await Future.any([f, end]);
+      if (got != null) return got;
+    }
+    return null;
+  }
 
   /// Why this relay last refused something, if it did. Written by the relay.
   String? refusal(String relay) => _conns[relay]?.refusal;
@@ -134,6 +152,9 @@ class _Conn {
 
   static const _pageSize = 400;
 
+  /// How long a relay may take to confirm an event.
+  static const patience = Duration(seconds: 10);
+
   final RelayPool pool;
   final String url;
   WebSocket? _ws;
@@ -145,6 +166,11 @@ class _Conn {
   Completer<void> _opened = Completer();
 
   String? _challenge;
+
+  /// Whether this relay passes on calls. Known once it has said anything.
+  bool _forwards = false;
+  Completer<void> _spoke = Completer();
+  final _askedForward = <Completer<List<dynamic>>>[];
   final _authed = <String>{};
   final _oks = <String, Completer<(bool, String)>>{};
 
@@ -211,6 +237,8 @@ class _Conn {
     _live = false;
     _challenge = null;
     _authed.clear();
+    _forwards = false;
+    if (_spoke.isCompleted) _spoke = Completer();
     if (ready) _opened = Completer();
     ready = false;
     for (final c in _oks.values.toList()) {
@@ -316,7 +344,13 @@ class _Conn {
     if (raw is! String || raw.length > 1 << 20) return;
     final m = jsonDecode(raw) as List;
     final collect = m.length > 1 ? _collects[m[1]] : null;
+    if (!_spoke.isCompleted) {
+      _forwards = m[0] == 'FORWARD';
+      _spoke.complete();
+    }
     switch (m[0]) {
+      case 'FORWARD' when m.length > 1 && _askedForward.isNotEmpty:
+        _askedForward.removeAt(0).complete(m);
       case 'EVENT' when collect != null:
         final e = NostrEvent.fromJson(m[2] as Map<String, dynamic>);
         if (collect.events.length < _pageSize) collect.events.add(e);
@@ -399,6 +433,30 @@ class _Conn {
     });
   }
 
+  /// Only relays that said they pass on calls are asked.
+  Future<Forward?> forward() async {
+    if (!await _whenReady()) return null;
+    if (!_spoke.isCompleted) {
+      await _spoke.future.timeout(const Duration(seconds: 2), onTimeout: () {});
+    }
+    if (!_forwards) return null;
+    final c = Completer<List<dynamic>>();
+    _askedForward.add(c);
+    _send(['FORWARD']);
+    try {
+      final m = await c.future.timeout(const Duration(seconds: 2));
+      return Forward.fromJson({
+        'host': Uri.parse(url).host,
+        'port': m[1],
+        'user': m[2],
+        'pass': m[3],
+      });
+    } catch (_) {
+      _askedForward.remove(c);
+      return null;
+    }
+  }
+
   Future<void> _authThenListen() async {
     var progress = false;
     for (final key in pool._mailboxes.values.toList()) {
@@ -417,12 +475,16 @@ class _Conn {
     return ok;
   }
 
-  Future<(bool, String)> _sendEvent(String verb, NostrEvent e) {
+  Future<(bool, String)> _sendEvent(
+    String verb,
+    NostrEvent e, [
+    Duration patience = patience,
+  ]) {
     final c = Completer<(bool, String)>();
     _oks[e.id] = c;
     _send([verb, e.toJson()]);
     return c.future.timeout(
-      const Duration(seconds: 10),
+      patience,
       onTimeout: () {
         _oks.remove(e.id);
         return (false, 'timeout');
@@ -465,13 +527,13 @@ class _Conn {
     return c;
   }
 
-  Future<bool> publish(NostrEvent e) async {
+  Future<bool> publish(NostrEvent e, Duration patience) async {
     if (!await _whenReady()) return false;
-    var (ok, why) = await _sendEvent('EVENT', e);
+    var (ok, why) = await _sendEvent('EVENT', e, patience);
     if (!ok && why.startsWith('auth-required')) {
       // A throwaway key satisfies the relay without linking to a mailbox.
       if (await _auth(NostrKey.generate())) {
-        (ok, why) = await _sendEvent('EVENT', e);
+        (ok, why) = await _sendEvent('EVENT', e, patience);
       }
     }
     ok = ok || why.startsWith('duplicate');

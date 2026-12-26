@@ -8,6 +8,7 @@ import 'package:burrow/core/engine.dart';
 import 'package:burrow/core/models.dart';
 import 'package:burrow/core/nostr.dart';
 import 'package:burrow/line.dart';
+import 'package:flutter/widgets.dart' show AppLifecycleState;
 import 'package:flutter_test/flutter_test.dart';
 
 import 'fake_line.dart';
@@ -22,8 +23,10 @@ class Caller {
         await gate?.future;
         return FakeLine.hold();
       },
-      open: () async {
-        final l = line = FakeLine();
+      open: (video, forward) async {
+        final l = line = FakeLine(video && modern)
+          ..cameraWorks = cameraWorks
+          ..forward = forward;
         lines.add(l);
         return l;
       },
@@ -38,6 +41,9 @@ class Caller {
   late final Calls calls;
   FakeLine? line;
   final lines = <FakeLine>[];
+
+  /// Whether this version of the app knows video, and may use the camera.
+  bool modern = true, cameraWorks = true;
 
   /// Holds back the microphone until completed.
   Completer<void>? gate;
@@ -145,6 +151,84 @@ void main() {
     expect(a.device.engine.chat(b.id)!.unread, 0);
   });
 
+  test('a video call, and the camera during a call', () async {
+    final (a, b) = await pair();
+    await a.calls.start(b.id, video: true);
+    await until(() => b.stage == CallStage.incoming);
+    expect(b.calls.current!.isVideo, isTrue);
+    // Neither seen nor shown before answering.
+    expect((b.line, b.calls.current!.hasPicture), (null, false));
+    await b.calls.answer();
+    await until(() => a.line!.theirs != null);
+    a.line!.onPath!(true);
+    b.line!.onPath!(true);
+    final ac = a.calls.current!, bc = b.calls.current!;
+    expect((a.line!.camera, b.line!.camera), (true, true));
+    expect((ac.theirCamera, bc.theirCamera), (true, true));
+    expect((ac.speaker, a.line!.speaker), (true, true));
+
+    await b.calls.camera();
+    expect(b.line!.camera, isFalse);
+    await until(() => !ac.theirCamera);
+    await a.calls.flip();
+    expect(a.line!.flips, 1);
+
+    // Hidden, the camera goes off by itself, and comes back.
+    a.calls.onLifecycle(AppLifecycleState.paused);
+    await until(() => !a.line!.camera && !bc.theirCamera);
+    a.calls.onLifecycle(AppLifecycleState.hidden);
+    a.calls.onLifecycle(AppLifecycleState.inactive);
+    expect(a.line!.camera, isFalse);
+    a.calls.onLifecycle(AppLifecycleState.resumed);
+    await until(() => a.line!.camera && bc.theirCamera);
+
+    await a.calls.hangUp();
+    await until(() => bc.isOver && a.line!.closed && b.line!.closed);
+    expect((ac.hasPicture, bc.hasPicture), (false, false));
+    List<String> notes(Caller x, Caller y) => [
+      for (final m in x.device.engine.messages(y.id)) m.body,
+    ];
+    await until(() => notes(b, a).any((m) => m.startsWith('Video call, ')));
+
+    // Answered without the camera, which can still follow.
+    await b.calls.start(a.id, video: true);
+    await until(() => a.stage == CallStage.incoming);
+    await a.calls.answer(camera: false);
+    await until(() => b.line!.theirs != null);
+    a.line!.onPath!(true);
+    b.line!.onPath!(true);
+    expect((a.line!.camera, b.calls.current!.theirCamera), (false, false));
+    await a.calls.camera();
+    await until(() => b.calls.current!.theirCamera);
+    await a.calls.hangUp();
+    await until(() => b.calls.current!.isOver);
+
+    await a.calls.start(b.id, video: true);
+    await until(() => b.stage == CallStage.incoming);
+    await a.calls.hangUp();
+    await until(() => notes(b, a).contains('Missed video call'));
+  });
+
+  test('without a camera, or with an older version, there is sound', () async {
+    final (a, b) = await pair();
+    a.cameraWorks = false;
+    b.modern = false;
+    await a.calls.start(b.id, video: true);
+    await until(() => b.stage == CallStage.incoming);
+    await b.calls.answer(camera: false);
+    await until(() => a.line!.theirs != null);
+    a.line!.onPath!(true);
+    b.line!.onPath!(true);
+    final c = a.calls.current!;
+    expect(c.stage, CallStage.talking);
+    expect(c.camera, isFalse);
+    expect(c.hint, contains('could not use the camera'));
+    expect(b.calls.current!.theirCamera, isFalse);
+    await a.calls.camera();
+    expect(c.camera, isFalse);
+    expect(c.hint, contains('newer version'));
+  });
+
   test('declined, cancelled and busy', () async {
     final (a, b) = await pair();
     await a.calls.start(b.id);
@@ -250,10 +334,36 @@ void main() {
     expect(rang, isFalse);
   });
 
+  test('a relay that passes on calls is offered to both phones', () async {
+    final plain = await startRelay();
+    final able = await startRelay(calls: true);
+    // Only the one who is called uses the relay that can do it.
+    final x = Device('Aino', [plain.url]);
+    final y = Device('Ben', [plain.url, able.url]);
+    await befriend(x, y);
+    final a = Caller(x), b = Caller(y);
+    for (final (from, to) in [(a, b), (b, a)]) {
+      await talk(from, to);
+      final f = from.line!.forward!;
+      expect((f.host, f.port), ('127.0.0.1', able.forwarder!.port));
+      expect(to.line!.forward!.toJson(), f.toJson());
+      await from.calls.hangUp();
+      await until(() => to.calls.current?.isOver ?? true);
+    }
+  });
+
+  test('without such a relay calls are direct, and start at once', () async {
+    final (a, b) = await pair();
+    final w = Stopwatch()..start();
+    await talk(a, b);
+    expect(w.elapsedMilliseconds, lessThan(1200));
+    expect((a.line!.forward, b.line!.forward), (null, null));
+  });
+
   test('without a microphone the call ends with a reason', () async {
     final (a, b) = await pair();
     a.calls.replaceSound(
-      () async => FakeLine(),
+      (_, _) async => FakeLine(),
       () async => throw NoMicrophone(),
     );
     await a.calls.start(b.id);

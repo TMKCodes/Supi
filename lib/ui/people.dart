@@ -327,6 +327,11 @@ class ContactPage extends StatelessWidget {
               onTap: () => startCall(context, id),
             ),
             ListTile(
+              leading: const Icon(Icons.videocam_outlined),
+              title: const Text('Video call'),
+              onTap: () => startCall(context, id, video: true),
+            ),
+            ListTile(
               leading: Icon(
                 c.verified ? Icons.verified_user : Icons.verified_user_outlined,
                 color: c.verified ? context.hues.verified : null,

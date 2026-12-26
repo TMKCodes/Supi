@@ -2,6 +2,8 @@
 
 A relay holds sealed messages until the recipient's phone collects them. Supi
 comes with a small one that you can run on a cheap server or a computer at home.
+Your own relay can also pass on calls between phones that cannot reach each other
+directly, which the public ones do not.
 
 - [What changes when you run one](#what-changes-when-you-run-one)
 - [Try it at home](#try-it-at-home)
@@ -25,6 +27,9 @@ two sides to that:
 - **A relay used by few people hides less.** On a big public relay your traffic
   mixes with everyone else's. On your own, anyone watching the server can tell
   that its few visitors probably know each other.
+
+If it also passes on calls, it sees which two IP addresses call each other, when and
+for how long. The calls themselves stay encrypted.
 
 ## Try it at home
 
@@ -96,7 +101,7 @@ Create `/etc/systemd/system/supi-relay.service`:
     Wants=network-online.target
 
     [Service]
-    ExecStart=/opt/supi-relay/bin/relay 7447 /var/lib/supi-relay/relay.db
+    ExecStart=/opt/supi-relay/bin/relay 7447 /var/lib/supi-relay/relay.db 3478
     DynamicUser=yes
     StateDirectory=supi-relay
     StateDirectoryMode=0700
@@ -110,7 +115,8 @@ Create `/etc/systemd/system/supi-relay.service`:
     WantedBy=multi-user.target
 
 This runs the relay under a user of its own, which can write only to
-`/var/lib/supi-relay`. Start it, now and after every restart of the server:
+`/var/lib/supi-relay`. The last number is the port for passing on calls. Leave it out
+if you do not want that. Start it, now and after every restart of the server:
 
     sudo systemctl daemon-reload
     sudo systemctl enable --now supi-relay
@@ -128,9 +134,12 @@ than 22, allow that one instead.
     sudo ufw allow 22/tcp
     sudo ufw allow 80/tcp
     sudo ufw allow 443/tcp
+    sudo ufw allow 3478/udp
     sudo ufw enable
 
-If your server company has a firewall of its own, open 80 and 443 there too.
+The last port is for calls. If your server company has a firewall of its own, open the
+same ports there. A relay that offers calls while port 3478 is closed makes every call
+start a few seconds later.
 
 ### 4. Add the encrypted connection
 
@@ -147,6 +156,9 @@ If Caddy already serves other sites, add these lines to the file instead. Then:
 
 Caddy gets a certificate by itself and renews it. As configured here, neither Caddy
 nor the relay keeps a log of who visits. Your server company may.
+
+Calls do not go through Caddy. Phones look for port 3478 at the same name, so the name
+must point straight at the server and not at a proxy service such as Cloudflare's.
 
 ### 5. Check it
 
@@ -180,12 +192,19 @@ Others can use your relay by adding the same address.
 can leave sealed messages there. Only the owner of a mailbox can collect from it.
 
 **Limits.** The relay accepts only sealed messages, up to 128 KB each and 5,000 per
-mailbox, and deletes them after 14 days at the latest. There is no limit on the
+mailbox, and deletes them after 14 days at the latest. A video or file of 50 MB takes
+up about 70 MB until then. There is no limit on the
 number of mailboxes or on total size, so somebody could fill the disk. Check now
 and then:
 
     sudo du -sh /var/lib/supi-relay
     df -h /
+
+**Calls.** Nobody has to do anything for a call to use the relay. Supi always tries the
+direct path first. It is enough if one of the two people has this relay in their list,
+but both need a version of Supi that knows this. A video call takes up to about 2.5
+Mbit/s in each direction of the server's connection, a voice call about 0.1. At most
+2,000 connections fit at a time.
 
 **Backups.** None are needed. The relay holds only messages on their way. To empty
 it, stop it, delete the files in `/var/lib/supi-relay` and start it again. Messages
@@ -217,6 +236,7 @@ Keep the server itself updated too.
 | --- | --- |
 | Supi does not accept the address | It has to begin with `wss://`, or `ws://` for a local address. |
 | Supi stays on "Connecting" | Run the first command in [step 5](#5-check-it). If it works, check the address for typing errors. |
+| Calls still cannot connect | UDP port 3478 has to be open, also at your server company, and the service has to be started with that number. `sudo journalctl -u supi-relay` then says "Passing on calls". |
 | `curl` cannot find the server | The DNS record is missing or new. It can take a few hours to work everywhere. |
 | `curl` reports a certificate problem | Ports 80 and 443 have to be open and the domain has to point to this server. See `sudo journalctl -u caddy -n 50`. |
 | `curl` shows error 502 | Caddy works but the relay does not. See `sudo systemctl status supi-relay`. |

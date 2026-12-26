@@ -1,12 +1,14 @@
 import 'dart:typed_data';
 
+import 'package:burrow/core/forwarder.dart';
 import 'package:burrow/core/nostr.dart';
 import 'package:burrow/line.dart';
+import 'package:flutter/material.dart';
 
 /// A line without a microphone. Two of them connect once each has been given
 /// the description and the key that the other one made.
 class FakeLine extends Line {
-  FakeLine() {
+  FakeLine([this.video = false]) {
     all.add(this);
   }
 
@@ -16,6 +18,12 @@ class FakeLine extends Line {
     held++;
     return () async => held--;
   }
+
+  /// Whether this end can carry a picture.
+  final bool video;
+  bool cameraWorks = true, camera = false;
+  int flips = 0;
+  Forward? forward;
 
   static final all = <FakeLine>[];
   static int _made = 0;
@@ -66,7 +74,25 @@ class FakeLine extends Line {
   @override
   Future<void> setMuted(bool on) async => muted = on;
   @override
-  Future<void> setSpeaker(bool on) async => speaker = on;
+  Future<void> setSpeaker(bool on, {bool gently = false}) async => speaker = on;
+
   @override
-  Future<void> close() async => closed = true;
+  bool get hasVideo =>
+      video && all.any((l) => l.mine != null && l.mine == theirs && l.video);
+  @override
+  Future<void> setCamera(bool on) async {
+    if (on && !cameraWorks) throw NoCamera();
+    camera = on;
+  }
+
+  @override
+  Future<void> flipCamera() async => flips++;
+  @override
+  Widget picture({required bool mine}) =>
+      ColoredBox(color: mine ? Colors.teal : Colors.brown);
+  @override
+  Future<void> close() async {
+    closed = true;
+    camera = false;
+  }
 }

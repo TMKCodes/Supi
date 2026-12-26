@@ -8,7 +8,9 @@ import 'package:libsignal_protocol_dart/libsignal_protocol_dart.dart';
 import 'package:sqlite3/sqlite3.dart';
 
 import 'call_signal.dart';
+import 'forwarder.dart';
 import 'invite.dart';
+import 'large.dart';
 import 'media.dart';
 import 'models.dart';
 import 'nostr.dart';
@@ -16,6 +18,8 @@ import 'quantum.dart';
 import 'relay_pool.dart';
 import 'safe.dart';
 import 'store.dart';
+
+part 'engine_large.dart';
 
 typedef Json = Map<String, dynamic>;
 
@@ -99,12 +103,26 @@ class Engine {
   // Attachments have queues of their own, so a slow one never holds up text.
   late final _uploads = _Worker(_uploadAll);
   late final _collects = _Worker(_collectAll);
-  void _uploadSoon() => _closed ? null : _uploads.soon();
-  void _collectSoon() => _closed ? null : _collects.soon();
+  // Large ones take minutes, so they do not hold up small ones either.
+  late final _largeUploads = _Worker(_uploadLarge);
+  late final _largeCollects = _Worker(_collectLarge);
+  void _uploadSoon() {
+    if (_closed) return;
+    _uploads.soon();
+    _largeUploads.soon();
+  }
+
+  void _collectSoon() {
+    if (_closed) return;
+    _collects.soon();
+    _largeCollects.soon();
+  }
 
   // --- lifecycle -----------------------------------------------------------
 
   void start() {
+    // Left behind when the app was closed while preparing one.
+    db.execute('DELETE FROM pieces WHERE msg NOT IN (SELECT msg FROM media)');
     sweep();
     unawaited(
       _tx(_askWhereMissing).then((_) => _pumpSoon()).catchError((_) {}),
@@ -142,10 +160,14 @@ class Engine {
     _pumpTimer?.cancel();
     _uploads.stop();
     _collects.stop();
+    _largeUploads.stop();
+    _largeCollects.stop();
     await pool.close();
     await _pumpWork;
     await _uploads.work;
     await _collects.work;
+    await _largeUploads.work;
+    await _largeCollects.work;
     await _lock;
     await _changes.close();
     await _incoming.close();
@@ -761,7 +783,9 @@ class Engine {
     if (utf8.encode(body).length > maxTextBytes) {
       throw ArgumentError('caption is too long');
     }
-    if (data.length != media.size) throw ArgumentError('wrong size');
+    if (data.length != media.size || media.isLarge) {
+      throw ArgumentError('wrong size');
+    }
     // The same checks the recipient makes.
     Media.fromJson(media.toJson());
     if (!_looksRight(media, data)) throw ArgumentError('not a usable photo');
@@ -1049,6 +1073,19 @@ class Engine {
       _queue(s.contact, {'t': 'call', ...s.toJson()}, ack: false, first: true);
     });
     _pumpSoon();
+  }
+
+  /// A relay that can pass on a call with [contact] if there is no direct path:
+  /// one of this phone's own, or else one of theirs. Most relays do not do this.
+  Future<Forward?> forward(String contact) async {
+    if (_closed) return null;
+    final c = db.select('SELECT relays FROM contacts WHERE id = ?', [
+      contact,
+    ]).firstOrNull;
+    final theirs = c == null
+        ? const <String>[]
+        : (jsonDecode(c['relays'] as String) as List).cast<String>();
+    return pool.forward({...relays, ...theirs}.toList());
   }
 
   /// Writes a line about a call into the chat. A missed one counts as unread.
@@ -1516,7 +1553,8 @@ class Engine {
     if (safe.locked) return false;
     final rows = db.select(
       'SELECT DISTINCT o.msg FROM outbox o JOIN contacts c ON c.id = o.contact '
-      'WHERE o.due = ? AND c.send_box IS NOT NULL ORDER BY o.id',
+      'JOIN media m ON m.msg = o.msg '
+      'WHERE m.root IS NULL AND o.due = ? AND c.send_box IS NOT NULL ORDER BY o.id',
       [heldDue],
     );
     var left = false;
@@ -1613,7 +1651,7 @@ class Engine {
     if (safe.locked) return false;
     final rows = db.select(
       'SELECT m.msg FROM media m JOIN messages x ON x.id = m.msg '
-      'WHERE m.state = ? ORDER BY m.tries, x.at DESC',
+      'WHERE m.root IS NULL AND m.state = ? ORDER BY m.tries, x.at DESC',
       [MediaState.loading.index],
     );
     var left = false;
@@ -1692,6 +1730,7 @@ class Engine {
 
   void _addIncomingMedia(String msg, Json j) {
     final media = Media.fromJson(j);
+    if (media.isLarge) return _addIncomingLarge(msg, media, j);
     final hashes = base64.decode(j['sha'] as String);
     final key = j['key'] as String;
     final sym = base64.decode(j['sym'] as String);
@@ -2218,6 +2257,9 @@ class _Worker {
   Timer? _timer;
   bool _busy = false, _again = false, _stopped = false;
   int _misses = 0;
+
+  /// Something worked, so the next pause need not be longer.
+  void progress() => _misses = 0;
 
   void soon([Duration delay = Duration.zero]) {
     if (_stopped) return;

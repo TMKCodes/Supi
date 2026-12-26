@@ -3,12 +3,13 @@ import 'dart:io';
 
 import 'package:sqlite3/sqlite3.dart';
 
+import 'forwarder.dart';
 import 'nostr.dart';
 
 /// A small relay that anyone can host. It only accepts sealed messages, and
 /// only hands a mailbox to whoever proves they hold its key.
 class MiniRelay {
-  MiniRelay._(this._server, this._db, this.requireAuth);
+  MiniRelay._(this._server, this._db, this.requireAuth, this.forwarder);
 
   static const _maxMessage = 131072;
   static const _maxPerMailbox = 5000;
@@ -18,6 +19,7 @@ class MiniRelay {
     int port = 0,
     String path = ':memory:',
     bool requireAuth = true,
+    int? forwardPort,
   }) async {
     final db = path == ':memory:' ? sqlite3.openInMemory() : sqlite3.open(path);
     db.execute('''
@@ -28,8 +30,11 @@ class MiniRelay {
       CREATE INDEX IF NOT EXISTS events_mailbox ON events(mailbox, created);
       CREATE INDEX IF NOT EXISTS events_expires ON events(expires);
     ''');
+    final forwarder = forwardPort == null
+        ? null
+        : await Forwarder.start(address: address, port: forwardPort);
     final server = await HttpServer.bind(address, port);
-    final relay = MiniRelay._(server, db, requireAuth);
+    final relay = MiniRelay._(server, db, requireAuth, forwarder);
     server.listen(relay._onRequest);
     return relay;
   }
@@ -37,6 +42,9 @@ class MiniRelay {
   final HttpServer _server;
   final Database _db;
   final bool requireAuth;
+
+  /// Passes on calls that find no direct path, if this relay does that.
+  final Forwarder? forwarder;
   final _clients = <_Client>{};
 
   int get port => _server.port;
@@ -70,6 +78,8 @@ class MiniRelay {
     ws.pingInterval = const Duration(seconds: 30);
     final c = _Client(ws);
     _clients.add(c);
+    // First, so that a phone knows once it has heard anything at all.
+    if (forwarder != null) c.send(['FORWARD']);
     c.send(['AUTH', c.challenge]);
     ws.listen(
       (m) {
@@ -109,6 +119,9 @@ class MiniRelay {
         c.send(['OK', e.id, ok, ok ? '' : 'invalid: authentication failed']);
       case 'REQ':
         _query(c, m[1] as String, m[2] as Map<String, dynamic>);
+      case 'FORWARD' when forwarder != null:
+        final (user, password) = forwarder!.newUser();
+        c.send(['FORWARD', forwarder!.port, user, password]);
       case 'CLOSE':
         c.subs.remove(m[1]);
     }
@@ -176,6 +189,7 @@ class MiniRelay {
     for (final c in _clients.toList()) {
       await c.ws.close();
     }
+    forwarder?.stop();
     await _server.close(force: true);
     _db.close();
   }

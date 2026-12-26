@@ -6,6 +6,7 @@ import 'package:flutter/widgets.dart';
 import 'call.dart';
 import 'core/engine.dart';
 import 'core/models.dart';
+import 'film.dart';
 import 'lock.dart';
 import 'platform.dart';
 
@@ -46,6 +47,8 @@ class Notifier extends ChangeNotifier {
           _engine?.wake();
         case 'lock':
           lock.now();
+        case 'film':
+          Film.onProgress?.call(call.arguments as int);
         case 'open':
           await _takeChat();
         case 'answer':

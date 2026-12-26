@@ -71,8 +71,8 @@ object Core {
         channel?.invokeMethod("open", null)
     }
 
-    fun tell(what: String) {
-        channel?.invokeMethod(what, null)
+    fun tell(what: String, detail: Any? = null) {
+        channel?.invokeMethod(what, detail)
     }
 
     fun permissionAnswered() {
@@ -158,7 +158,7 @@ object Core {
             }
             "headset" -> askForHeadset(app) { result.success(null) }
             else -> {
-                if (Chip.handle(call, result)) return
+                if (Chip.handle(call, result) || Film.handle(app, call, result)) return
                 if (CallPhone.handle(app, call)) result.success(null) else result.notImplemented()
             }
         }

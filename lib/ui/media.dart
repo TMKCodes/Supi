@@ -14,9 +14,12 @@ import 'package:image_picker/image_picker.dart';
 import 'package:record/record.dart';
 
 import '../core/engine.dart';
+import '../core/large.dart';
 import '../core/media.dart';
 import '../core/models.dart';
+import '../film.dart';
 import 'common.dart';
+import 'film.dart';
 import 'theme.dart';
 
 typedef Attachment = (Media, Uint8List);
@@ -105,80 +108,187 @@ Future<Uint8List?> _pickPhoto(ImageSource source) async {
   return bytes;
 }
 
+/// Something that does not fit into memory, see large.dart.
+typedef SendLarge = Future<void> Function(
+  Media media,
+  Stream<List<int>> data,
+  String caption,
+);
+
+const _tooLarge = 'That file is too large. The limit is 50 MB.';
+
 /// Asks what to attach and sends it once the user confirms.
 Future<void> attach(
   BuildContext context,
   Future<void> Function(Attachment, String caption) send,
+  SendLarge sendLarge,
 ) async {
   final choice = await showModalBottomSheet<String>(
     context: context,
-    builder: (c) => SafeArea(
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        children: [
+    isScrollControlled: true,
+    builder: (c) {
+      Widget tile(String id, IconData icon, String title, String about) =>
           ListTile(
-            leading: const Icon(Icons.photo_outlined),
-            title: const Text('Photo'),
-            subtitle: const Text('Location and camera details are removed'),
-            onTap: () => Navigator.pop(c, 'photo'),
+            leading: Icon(icon),
+            title: Text(title),
+            subtitle: Text(about),
+            onTap: () => Navigator.pop(c, id),
+          );
+      return SafeArea(
+        child: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              tile(
+                'photo',
+                Icons.photo_outlined,
+                'Photo',
+                'Location and camera details are removed',
+              ),
+              if (Film.supported)
+                tile(
+                  'video',
+                  Icons.movie_outlined,
+                  'Video',
+                  'Made smaller, and location is removed',
+                ),
+              tile(
+                'camera',
+                Icons.photo_camera_outlined,
+                'Camera',
+                'Take a picture now',
+              ),
+              if (Film.supported)
+                tile(
+                  'record',
+                  Icons.videocam_outlined,
+                  'Record a video',
+                  'Up to 5 minutes',
+                ),
+              tile(
+                'file',
+                Icons.insert_drive_file_outlined,
+                'File',
+                'Up to 50 MB. Hidden details stay in the file',
+              ),
+              const SizedBox(height: 8),
+            ],
           ),
-          ListTile(
-            leading: const Icon(Icons.photo_camera_outlined),
-            title: const Text('Camera'),
-            subtitle: const Text('Take a picture now'),
-            onTap: () => Navigator.pop(c, 'camera'),
-          ),
-          ListTile(
-            leading: const Icon(Icons.insert_drive_file_outlined),
-            title: const Text('File'),
-            subtitle: const Text('Up to 2 MB. Hidden details stay in the file'),
-            onTap: () => Navigator.pop(c, 'file'),
-          ),
-          const SizedBox(height: 8),
-        ],
-      ),
-    ),
+        ),
+      );
+    },
   );
   if (choice == null || !context.mounted) return;
   try {
-    final Attachment a;
-    if (choice == 'file') {
-      final f = await FilePicker.pickFile();
-      if (f == null) return;
-      final size = await f.length();
-      if (size != null && size > maxMediaBytes) {
-        if (context.mounted) {
-          toast(context, 'That file is too large. The limit is 2 MB.');
-        }
-        return;
-      }
-      final bytes = await f.readAsBytes();
-      final name = cleanFileName(f.name);
-      await FilePicker.clearTemporaryFiles().catchError((_) {});
-      if (bytes.isEmpty || bytes.length > maxMediaBytes) {
-        if (context.mounted) {
-          toast(
-            context,
-            bytes.isEmpty
-                ? 'That file is empty.'
-                : 'That file is too large. The limit is 2 MB.',
-          );
-        }
-        return;
-      }
-      a = (Media(kind: MediaKind.file, name: name, size: bytes.length), bytes);
-    } else {
-      final raw = await _pickPhoto(
-        choice == 'camera' ? ImageSource.camera : ImageSource.gallery,
-      );
-      if (raw == null) return;
-      a = await preparePhoto(raw);
+    switch (choice) {
+      case 'file':
+        await _attachFile(context, send, sendLarge);
+      case 'video' || 'record':
+        await _attachVideo(
+          context,
+          choice == 'record' ? ImageSource.camera : ImageSource.gallery,
+          sendLarge,
+        );
+      default:
+        final raw = await _pickPhoto(
+          choice == 'camera' ? ImageSource.camera : ImageSource.gallery,
+        );
+        if (raw == null) return;
+        final a = await preparePhoto(raw);
+        if (!context.mounted) return;
+        final caption = await push<String>(
+          context,
+          PreviewPage(a.$1, bytes: a.$2),
+        );
+        if (caption != null) await send(a, caption);
     }
-    if (!context.mounted) return;
-    final caption = await push<String>(context, PreviewPage(a));
-    if (caption != null) await send(a, caption);
+  } on FilmProblem catch (e) {
+    if (context.mounted) toast(context, e.text);
   } catch (e) {
     if (context.mounted) _explain(context, e);
+  }
+}
+
+Future<void> _attachFile(
+  BuildContext context,
+  Future<void> Function(Attachment, String caption) send,
+  SendLarge sendLarge,
+) async {
+  final f = await FilePicker.pickFile();
+  if (f == null) return;
+  try {
+    final size = await f.length();
+    if (size != null && size > maxLargeBytes) {
+      throw const FilmProblem(_tooLarge);
+    }
+    final name = cleanFileName(f.name);
+    final large = size != null && size > maxMediaBytes;
+    final bytes = large ? null : await f.readAsBytes();
+    if (bytes != null && bytes.isEmpty) {
+      throw const FilmProblem('That file is empty.');
+    }
+    // Some sources do not say how large something is.
+    if (bytes != null && bytes.length > maxLargeBytes) {
+      throw const FilmProblem(_tooLarge);
+    }
+    final media = Media(
+      kind: MediaKind.file,
+      name: name,
+      size: bytes?.length ?? size!,
+    );
+    if (!context.mounted) return;
+    final caption = await push<String>(context, PreviewPage(media));
+    if (caption == null) return;
+    media.isLarge
+        ? await sendLarge(
+            media,
+            bytes == null ? f.readAsByteStream() : Stream.value(bytes),
+            caption,
+          )
+        : await send((media, bytes!), caption);
+  } finally {
+    await FilePicker.clearTemporaryFiles().catchError((_) {});
+  }
+}
+
+Future<void> _attachVideo(
+  BuildContext context,
+  ImageSource source,
+  SendLarge sendLarge,
+) async {
+  final x = await ImagePicker().pickVideo(
+    source: source,
+    maxDuration: source == ImageSource.camera
+        ? const Duration(minutes: 5)
+        : null,
+  );
+  if (x == null) return;
+  (Media, File)? made;
+  try {
+    if (!context.mounted) return;
+    made = await withProgress(context, 'Making the video smaller', (report, _) {
+      Film.onProgress = (p) => report(p / 100);
+      return Film.prepare(x.path);
+    }, onStop: Film.stop);
+    if (made == null || !context.mounted) return;
+    final (media, file) = made;
+    final caption = await push<String>(context, PreviewPage(media, film: file));
+    if (caption != null) await sendLarge(media, file.openRead(), caption);
+  } on PlatformException catch (e) {
+    throw FilmProblem(switch (e.code) {
+      'long' => 'That video is too long. About 15 minutes fit.',
+      _ => 'That video could not be read. Try another one.',
+    });
+  } finally {
+    Film.onProgress = null;
+    // Both are unencrypted copies in the app's cache.
+    for (final f in [File(x.path), ?made?.$2]) {
+      try {
+        await f.delete();
+      } on FileSystemException {
+        // Already gone.
+      }
+    }
   }
 }
 
@@ -344,9 +454,13 @@ class _CropPageState extends State<CropPage> {
 
 /// A last look before sending. Pops with the caption.
 class PreviewPage extends StatefulWidget {
-  const PreviewPage(this.attachment, {super.key});
+  const PreviewPage(this.media, {super.key, this.bytes, this.film});
 
-  final Attachment attachment;
+  final Media media;
+
+  /// Of a photo.
+  final Uint8List? bytes;
+  final File? film;
 
   @override
   State<PreviewPage> createState() => _PreviewPageState();
@@ -363,10 +477,16 @@ class _PreviewPageState extends State<PreviewPage> {
 
   @override
   Widget build(BuildContext context) {
-    final (media, bytes) = widget.attachment;
+    final media = widget.media;
     final photo = media.kind == MediaKind.photo;
     return Scaffold(
-      appBar: AppBar(title: Text(photo ? 'Send photo' : 'Send file')),
+      appBar: AppBar(
+        title: Text(switch (media.kind) {
+          MediaKind.photo => 'Send photo',
+          MediaKind.video => 'Send video, ${fileSize(media.size)}',
+          _ => 'Send file',
+        }),
+      ),
       body: SafeArea(
         child: Column(
           children: [
@@ -378,8 +498,16 @@ class _PreviewPageState extends State<PreviewPage> {
                       ? ClipRRect(
                           borderRadius: BorderRadius.circular(12),
                           child: Image.memory(
-                            bytes,
+                            widget.bytes!,
                             semanticLabel: 'The photo you are about to send',
+                          ),
+                        )
+                      : widget.film != null
+                      ? ClipRRect(
+                          borderRadius: BorderRadius.circular(12),
+                          child: ColoredBox(
+                            color: Colors.black,
+                            child: FilmView.file(widget.film!),
                           ),
                         )
                       : _FileLine(media, context.colors.onSurface),
@@ -432,18 +560,35 @@ class _PreviewPageState extends State<PreviewPage> {
 
 /// Lets the user choose where an unencrypted copy goes.
 Future<void> saveAttachment(BuildContext context, Message m) async {
-  final bytes = EngineScope.of(context).mediaBytes(m.id);
-  if (bytes == null) return;
+  final engine = EngineScope.of(context);
+  final media = m.media!;
+  final type = switch (media.kind) {
+    MediaKind.photo => 'image/jpeg',
+    MediaKind.voice => 'audio/aac',
+    MediaKind.video => 'video/mp4',
+    MediaKind.file => 'application/octet-stream',
+  };
   try {
-    final at = await FilePicker.saveFile(
-      fileName: m.media!.name,
-      bytes: bytes,
-      mimeType: switch (m.media!.kind) {
-        MediaKind.photo => 'image/jpeg',
-        MediaKind.voice => 'audio/aac',
-        MediaKind.file => 'application/octet-stream',
-      },
-    );
+    final Uri? at;
+    if (media.isLarge && FilePicker.supportsSaveFileFromStream) {
+      at = await FilePicker.saveFileFromStream(
+        fileName: media.name,
+        data: readAll(engine, m.id, 0, media.size),
+        mimeType: type,
+      );
+    } else {
+      final bytes = media.isLarge
+          ? await readAll(engine, m.id, 0, media.size)
+                .fold(BytesBuilder(copy: false), (b, part) => b..add(part))
+                .then((b) => b.takeBytes())
+          : engine.mediaBytes(m.id);
+      if (bytes == null) return;
+      at = await FilePicker.saveFile(
+        fileName: media.name,
+        bytes: bytes,
+        mimeType: type,
+      );
+    }
     if (at != null && context.mounted) toast(context, 'Saved');
   } catch (_) {
     if (context.mounted) toast(context, 'That could not be saved.');
@@ -721,21 +866,37 @@ class MediaView extends StatelessWidget {
     return switch (media.kind) {
       MediaKind.photo => _Photo(message, engine, color),
       MediaKind.voice => _Voice(message, engine, color),
+      MediaKind.video => VideoBubble(message, engine, color),
       MediaKind.file => InkWell(
-        onTap: media.state == MediaState.ready
-            ? () => saveAttachment(context, message)
-            : null,
-        child: _FileLine(media, color),
+        onTap: switch (media.state) {
+          MediaState.ready => () => saveAttachment(context, message),
+          MediaState.offered => () => engine.loadLarge(message.id),
+          _ => null,
+        },
+        child: _FileLine(media, color, part: engine.progress(message.id)),
       ),
     };
   }
 }
 
 class _FileLine extends StatelessWidget {
-  const _FileLine(this.media, this.color);
+  const _FileLine(this.media, this.color, {this.part});
 
   final Media media;
   final Color color;
+
+  /// How much has been sent or loaded.
+  final double? part;
+
+  String get _about {
+    final size = fileSize(media.size);
+    final p = part == null ? '' : ' ${(part! * 100).floor()} %';
+    return switch (media.state) {
+      MediaState.loading => '$size, loading$p',
+      MediaState.offered => '$size, tap to load',
+      _ => part == null ? size : '$size, sending$p',
+    };
+  }
 
   @override
   Widget build(BuildContext context) => Padding(
@@ -756,9 +917,7 @@ class _FileLine extends StatelessWidget {
                 style: context.type.titleSmall!.copyWith(color: color),
               ),
               Text(
-                media.state == MediaState.loading
-                    ? '${fileSize(media.size)}, loading'
-                    : fileSize(media.size),
+                _about,
                 style: context.type.labelSmall!.copyWith(
                   color: color.withValues(alpha: 0.78),
                 ),

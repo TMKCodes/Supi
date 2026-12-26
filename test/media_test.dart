@@ -4,6 +4,7 @@ import 'dart:math';
 import 'dart:typed_data';
 
 import 'package:burrow/core/engine.dart';
+import 'package:burrow/core/large.dart';
 import 'package:burrow/core/media.dart';
 import 'package:burrow/core/models.dart';
 import 'package:burrow/core/nostr.dart';
@@ -309,7 +310,8 @@ void main() {
     expect(b.engine.mediaBytes(id), isNull);
 
     for (final bad in [
-      {'k': 'file', 'name': 'x', 'size': maxMediaBytes + 1},
+      {'k': 'file', 'name': 'x', 'size': maxLargeBytes + 1},
+      {'k': 'voice', 'name': 'x', 'size': maxMediaBytes + 1},
       {'k': 'file', 'name': 'x', 'size': 0},
       {'k': 'photo', 'name': 'x', 'size': 9, 'w': 99999, 'h': 1},
       {'k': 'program', 'name': 'x', 'size': 9},

@@ -5,7 +5,8 @@ number or email address, and it never asks for your address book.
 
 You connect with someone by scanning their one-time invite. Messages are
 end-to-end encrypted and wait on relays run by independent operators until the
-other phone collects them. Calls go directly from phone to phone.
+other phone collects them. Calls go directly from phone to phone whenever that is
+possible.
 
 > **Supi is new, and nobody independent has audited its security.** Do not rely on
 > it yet if your safety depends on it. [docs/SECURITY.md](docs/SECURITY.md)
@@ -17,8 +18,10 @@ been built or tested there.
 ## Features
 
 - One-to-one chats and groups of up to 50 people, with replies and reactions
-- Voice calls between two people or in a group of up to 8
-- Photos, voice messages (up to 5 minutes) and files (up to 2 MB)
+- Voice and video calls between two people, and voice calls in a group of up to 8
+- Photos, voice messages (up to 5 minutes), and videos and files of up to 50 MB.
+  Longer videos are made smaller first, so about 15 minutes fit. Sending videos
+  works only on Android
 - Disappearing messages, and deleting a message for everyone
 - Sent, delivered and read status, shown by message bubbles filling in
 - Notifications while the app is closed, without Google's push service
@@ -38,7 +41,8 @@ been built or tested there.
    nor the recipient, and left on several [Nostr](https://nostr.com) relays. Each
    contact writes to a different random address.
 4. **Calls.** The phones exchange keys in encrypted messages, then connect directly
-   over WebRTC.
+   over WebRTC. If no direct path exists, a Supi relay can pass the encrypted call on,
+   provided one of the two uses a relay that is set up for it.
 
 A new installation picks three out of five public relays at random. You can
 change them in the settings or [run your own](docs/RELAY.md).
@@ -51,9 +55,10 @@ Two things to know before you use it:
 
 ## Not there yet
 
-- Calls between networks that block direct connections, which need a forwarding
-  (TURN) server
-- Video calls, and videos over 2 MB
+- Calls between networks that block direct connections, unless one of the two uses a
+  [relay of your own](docs/RELAY.md) that passes on calls. The public ones do not.
+  Networks that block UDP altogether are not covered
+- Video in group calls
 - Moving to a new phone, backups, and using several devices. Losing the phone
   loses the identity and all messages
 - Notifications and incoming calls on iOS while the app is closed, which need
@@ -109,11 +114,14 @@ explains how to use it in Supi and how to set one up on a server.
 | `lib/core/relay_pool.dart` | Connections to relays |
 | `lib/core/quantum.dart` | Quantum resistant layer |
 | `lib/core/media.dart` | Splitting, sealing and checking attachments |
+| `lib/core/large.dart`, `lib/core/engine_large.dart` | Videos and big files, sent piece by piece |
+| `lib/film.dart`, `android/.../Film.kt` | Making videos smaller, and playing them |
 | `lib/core/invite.dart` | One-time invites |
 | `lib/core/store.dart` | Encrypted database and Signal protocol state |
 | `lib/core/mini_relay.dart` | The relay |
+| `lib/core/forwarder.dart` | The part of the relay that passes on calls |
 | `lib/call.dart`, `lib/core/call_signal.dart` | Ringing, answering, reconnecting |
-| `lib/line.dart` | The encrypted sound connection (WebRTC) |
+| `lib/line.dart` | The encrypted connection for sound and picture (WebRTC) |
 | `android/.../CallPhone.kt` | Ringtone, lock screen and microphone service |
 | `lib/scan.dart`, `lib/ui/scanner.dart` | Reading invite codes with the camera |
 | `lib/core/safe.dart`, `android/.../Chip.kt` | Encryption of stored messages with the passphrase |

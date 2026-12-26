@@ -1,6 +1,8 @@
 import 'dart:convert';
 import 'dart:typed_data';
 
+import 'forwarder.dart';
+
 enum CallStep {
   /// Starts a call.
   offer,
@@ -13,6 +15,9 @@ enum CallStep {
   move,
   moved,
   end,
+
+  /// The sender turned the camera on or off, see [CallSignal.video].
+  camera,
 
   /// In a group, to every member: starts a call, or joins the one that is on.
   start,
@@ -38,6 +43,8 @@ class CallSignal {
     this.at = 0,
     this.turn = 0,
     this.group,
+    this.video = false,
+    this.forward,
   });
 
   final String contact;
@@ -67,6 +74,13 @@ class CallSignal {
   /// The group whose call this is about. Null for a call between two people.
   final String? group;
 
+  /// Whether the sender's camera is on, with [CallStep.offer],
+  /// [CallStep.answer] and [CallStep.camera].
+  final bool video;
+
+  /// A relay to use if there is no direct path, with [CallStep.offer].
+  final Forward? forward;
+
   static const _maxSdp = 16000;
 
   Map<String, dynamic> toJson() => {
@@ -78,6 +92,8 @@ class CallSignal {
     'g': ?group,
     if (_dated.contains(step)) 'at': at,
     if (turn > 0) 'turn': turn,
+    if (video) 'video': true,
+    'forward': ?forward?.toJson(),
   };
 
   static const _dated = {CallStep.offer, CallStep.start, CallStep.join};
@@ -114,6 +130,10 @@ class CallSignal {
       group: group,
       at: _dated.contains(step) ? j['at'] as int : 0,
       turn: j['turn'] as int? ?? 0,
+      video: j['video'] == true,
+      forward: step == CallStep.offer && j['forward'] != null
+          ? Forward.fromJson(j['forward'] as Map<String, dynamic>)
+          : null,
     );
   }
 }

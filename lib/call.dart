@@ -7,6 +7,7 @@ import 'package:flutter/widgets.dart';
 
 import 'core/call_signal.dart';
 import 'core/engine.dart';
+import 'core/forwarder.dart';
 import 'core/nostr.dart';
 import 'line.dart';
 import 'platform.dart';
@@ -87,6 +88,7 @@ class Call {
     required this.outgoing,
     this.isGroup = false,
     this.caller,
+    this.isVideo = false,
   }) : stage = outgoing ? CallStage.calling : CallStage.incoming;
 
   /// The contact or the group.
@@ -97,6 +99,10 @@ class Call {
   final String id;
   final bool outgoing;
   final bool isGroup;
+
+  /// Whether it began as a video call. The camera can be used in any call
+  /// between two people.
+  final bool isVideo;
 
   /// Who started a group call that rings here.
   final String? caller;
@@ -112,6 +118,22 @@ class Call {
 
   bool muted = false;
   bool speaker = false;
+
+  /// Whether this user wants to be seen. While the app is hidden, the camera is
+  /// off all the same.
+  bool camera = false;
+  bool _hidden = false;
+  bool get showsMe => camera && !_hidden;
+  bool theirCamera = false;
+
+  /// Something the user should know while the call goes on.
+  String? hint;
+
+  /// The line to the only other person.
+  Line? get line => isGroup ? null : peers.values.firstOrNull?._line;
+
+  /// Whether there is anything to see.
+  bool get hasPicture => !isOver && line != null && (showsMe || theirCamera);
 
   /// Why it is over, in words for the user.
   String? ending;
@@ -130,14 +152,18 @@ class Call {
   Iterable<Peer> get _live =>
       peers.values.where((p) => p.state != PeerState.failed);
 
-  String get _kind => isGroup ? 'Group call' : 'Voice call';
+  String get _kind => isGroup
+      ? 'Group call'
+      : isVideo
+      ? 'Video call'
+      : 'Voice call';
 }
 
-/// Voice calls, one at a time. In a group call every phone is connected
+/// Voice and video calls, one at a time. In a group call every phone is connected
 /// directly to every other one, so there is no server and nobody in charge.
 class Calls extends ChangeNotifier {
   Calls({
-    Future<Line> Function()? open,
+    OpenLine? open,
     Future<Future<void> Function()> Function()? microphone,
     bool? supported,
   }) : _open = open ?? WebRtcLine.open,
@@ -147,14 +173,14 @@ class Calls extends ChangeNotifier {
   /// Replaced in tests, which have no microphone.
   @visibleForTesting
   void replaceSound(
-    Future<Line> Function() open,
+    OpenLine open,
     Future<Future<void> Function()> Function() microphone,
   ) {
     _open = open;
     _microphone = microphone;
   }
 
-  Future<Line> Function() _open;
+  OpenLine _open;
   Future<Future<void> Function()> Function() _microphone;
   final bool _android;
 
@@ -220,9 +246,11 @@ class Calls extends ChangeNotifier {
 
   // --- what the user does --------------------------------------------------
 
-  Future<void> start(String contact) async {
+  Future<void> start(String contact, {bool video = false}) async {
     if (_engine == null || busy) return;
-    final c = _begin(contact, _newId(), outgoing: true);
+    final c = _begin(contact, _newId(), outgoing: true, isVideo: video)
+      ..camera = video
+      ..speaker = video;
     // The other side stops ringing by itself. This is a little longer.
     _limit(c, _ringing, () => _finish(c, 'No answer', log: _summary(c)));
     await _propose(c, _add(c, contact, c.id, offers: true));
@@ -234,9 +262,12 @@ class Calls extends ChangeNotifier {
     await _join(_begin(group, _newId(), outgoing: true, isGroup: true));
   }
 
-  Future<void> answer() async {
+  /// A video call is answered with the camera on, unless [camera] says no.
+  Future<void> answer({bool camera = true}) async {
     final c = current;
     if (c == null || c.stage != CallStage.incoming) return;
+    c.camera = c.isVideo && camera;
+    c.speaker = c.isVideo;
     unawaited(_native('ringStop'));
     _to(c, CallStage.connecting);
     c._limit?.cancel();
@@ -282,8 +313,78 @@ class Calls extends ChangeNotifier {
     for (final p in c.peers.values) {
       await p._line?.setSpeaker(c.speaker);
     }
-    // At the ear the screen turns off so that the cheek presses nothing.
-    await _native('near', !c.speaker);
+    await _screen(c);
+  }
+
+  /// At the ear the screen turns off so that the cheek presses nothing. With a
+  /// picture it stays on.
+  Future<void> _screen(Call c) async {
+    if (c.isOver) return;
+    await _native('bright', c.hasPicture);
+    await _native('near', !c.speaker && !c.hasPicture);
+  }
+
+  /// Turns this phone's camera on or off, in a call between two people.
+  Future<void> camera() async {
+    final c = current;
+    if (c == null || c.isOver || c.isGroup) return;
+    if (!c.camera && !(c.line?.hasVideo ?? false)) {
+      return _hint(
+        c,
+        c.stage == CallStage.talking
+            ? '${c.name} needs a newer version of Supi for video'
+            : 'Wait until the call is connected',
+      );
+    }
+    c.camera = !c.camera;
+    notifyListeners();
+    // Nobody holds the phone to the ear to look at it.
+    if (c.camera && !c.speaker) {
+      c.speaker = true;
+      await c.line?.setSpeaker(true, gently: true);
+    }
+    await _useCamera(c);
+  }
+
+  Future<void> flip() async {
+    final c = current;
+    try {
+      await c?.line?.flipCamera();
+    } catch (_) {
+      return _hint(c!, 'The camera could not be changed');
+    }
+    notifyListeners();
+  }
+
+  /// Brings the camera into the state that it should be in, and tells the other
+  /// phone.
+  Future<void> _useCamera(Call c, {bool tell = true}) async {
+    final p = c.isGroup ? null : c.peers.values.firstOrNull;
+    if (p == null) return;
+    // In turn with everything else that changes the connection.
+    await _guard(c, p, () async {
+      try {
+        await p._line?.setCamera(c.showsMe);
+      } on NoCamera {
+        c.camera = false;
+        _hint(c, 'Supi could not use the camera. Allow it in your settings');
+      }
+      if (tell && !p._gone && p._line != null) {
+        await _say(c, p, CallStep.camera);
+      }
+    });
+    notifyListeners();
+    await _screen(c);
+  }
+
+  void _hint(Call c, String text) {
+    c.hint = text;
+    notifyListeners();
+    Timer(const Duration(seconds: 5), () {
+      if (c.hint != text) return;
+      c.hint = null;
+      if (current == c) notifyListeners();
+    });
   }
 
   /// Puts the call aside to use the rest of the app, or brings it back.
@@ -297,7 +398,16 @@ class Calls extends ChangeNotifier {
 
   void onLifecycle(AppLifecycleState state) {
     final c = current;
-    if (c?.stage == CallStage.incoming) _ring(c!);
+    if (c == null || c.isOver) return;
+    if (c.stage == CallStage.incoming) _ring(c);
+    // Android takes the camera away from an app that cannot be seen.
+    final hidden =
+        state == AppLifecycleState.hidden ||
+        state == AppLifecycleState.paused ||
+        state == AppLifecycleState.inactive && c._hidden;
+    if (hidden == c._hidden) return;
+    c._hidden = hidden;
+    if (c.camera) unawaited(_useCamera(c));
   }
 
   // --- what the other phone says -------------------------------------------
@@ -310,16 +420,20 @@ class Calls extends ChangeNotifier {
     switch (s.step) {
       case CallStep.ringing:
         if (c.stage == CallStage.calling) _to(c, CallStage.ringing);
+      case CallStep.camera:
+        c.theirCamera = s.video;
+        notifyListeners();
+        unawaited(_screen(c));
       case CallStep.end:
         final (String ending, String log) = switch (c.stage) {
-          CallStage.incoming => ('Missed call', _missed),
+          CallStage.incoming => ('Missed call', _missed(c.isVideo)),
           _ when s.why == 'busy' => (
             '${c.name} is in another call',
-            'Voice call, busy',
+            '${c._kind}, busy',
           ),
           _ when s.why == 'declined' => (
             '${c.name} declined',
-            'Voice call, declined',
+            '${c._kind}, declined',
           ),
           _ => ('Call ended', _summary(c)),
         };
@@ -346,6 +460,7 @@ class Calls extends ChangeNotifier {
         p._answered = true;
         if (!c.isGroup) {
           c._limit?.cancel();
+          c.theirCamera = s.video;
           _to(c, CallStage.connecting);
         }
         _watch(c, p);
@@ -370,7 +485,8 @@ class Calls extends ChangeNotifier {
     }
   }
 
-  static const _missed = 'Missed voice call';
+  static String _missed(bool video) =>
+      video ? 'Missed video call' : 'Missed voice call';
 
   void _offered(CallSignal s) {
     final c = current;
@@ -381,25 +497,30 @@ class Calls extends ChangeNotifier {
           c.outgoing &&
           (c.stage == CallStage.calling || c.stage == CallStage.ringing);
       if (!bothCalling) {
-        _log(s.contact, _missed, missedFrom: s.contact);
+        _log(s.contact, _missed(s.video), missedFrom: s.contact);
         _send(CallSignal(s.contact, s.call, CallStep.end, why: 'busy'));
         return;
       }
       // Both called each other. Both phones pick the same one of the two calls.
       if (_engine!.me.compareTo(s.contact) < 0) return;
       _finish(c, '', tell: false, quiet: true);
-      _begin(s.contact, s.call, outgoing: false)._offer = s;
-      unawaited(answer());
+      // Someone who made a voice call did not ask to be seen.
+      _begin(s.contact, s.call, outgoing: false, isVideo: s.video)
+        .._offer = s
+        ..theirCamera = s.video;
+      unawaited(answer(camera: c.camera));
       return;
     }
-    final next = _begin(s.contact, s.call, outgoing: false).._offer = s;
+    final next = _begin(s.contact, s.call, outgoing: false, isVideo: s.video)
+      .._offer = s
+      ..theirCamera = s.video;
     _ring(next);
     _send(CallSignal(s.contact, s.call, CallStep.ringing));
     _limit(next, Engine.callLife, () {
       _finish(
         next,
         'Missed call',
-        log: _missed,
+        log: _missed(next.isVideo),
         missedFrom: s.contact,
         tell: false,
       );
@@ -582,28 +703,48 @@ class Calls extends ChangeNotifier {
   }
 
   Future<void> _propose(Call c, Peer p) => _guard(c, p, () async {
-    final line = await _connect(c, p);
+    // Asked while the microphone opens. The other phone has to use the same one.
+    final asked = _engine!.forward(p.contact);
+    await _engage(c);
+    final forward = await asked;
+    if (p._gone) return;
+    final line = await _connect(c, p, forward);
     if (line == null) return;
+    await _firstPicture(c, line);
     final sdp = await line.offer();
     if (p._gone) return;
-    await _say(c, p, CallStep.offer, sdp: sdp, key: line.key);
+    await _say(c, p, CallStep.offer, sdp: sdp, key: line.key, forward: forward);
   });
 
   Future<void> _accept(Call c, Peer p, CallSignal offer) {
     _watch(c, p);
     return _guard(c, p, () async {
-      final line = await _connect(c, p);
+      final line = await _connect(c, p, offer.forward);
       if (line == null) return;
+      await _firstPicture(c, line);
       final sdp = await line.answer(offer.sdp!, offer.key!);
       if (p._gone) return;
       await _say(c, p, CallStep.answer, sdp: sdp, key: line.key);
     });
   }
 
-  Future<Line?> _connect(Call c, Peer p) async {
+  /// Turns the camera on before the other phone is told that it is.
+  Future<void> _firstPicture(Call c, Line line) async {
+    if (!c.showsMe) return;
+    try {
+      await line.setCamera(true);
+    } on NoCamera {
+      c.camera = false;
+      _hint(c, 'Supi could not use the camera. Allow it in your settings');
+    }
+    notifyListeners();
+    await _screen(c);
+  }
+
+  Future<Line?> _connect(Call c, Peer p, Forward? forward) async {
     await _engage(c);
     if (p._gone) return null;
-    final line = await _open();
+    final line = await _open(!c.isGroup, forward);
     if (p._gone) {
       await line.close();
       return null;
@@ -611,7 +752,7 @@ class Calls extends ChangeNotifier {
     p._line = line;
     line.onPath = (ok) => _path(c, p, ok);
     if (c.muted) await line.setMuted(true);
-    await line.setSpeaker(c.speaker);
+    await line.setSpeaker(c.speaker, gently: true);
     return line;
   }
 
@@ -622,6 +763,7 @@ class Calls extends ChangeNotifier {
       p.state = PeerState.on;
       c._talk.start();
       _to(c, CallStage.talking);
+      unawaited(_screen(c));
     } else if (p.state == PeerState.on) {
       p.state = PeerState.lost;
       // The others in a group call can still be heard.
@@ -709,6 +851,7 @@ class Calls extends ChangeNotifier {
     String? sdp,
     Uint8List? key,
     int turn = 0,
+    Forward? forward,
   }) => _engine!.sendCall(
     CallSignal(
       p.contact,
@@ -717,6 +860,8 @@ class Calls extends ChangeNotifier {
       sdp: sdp,
       key: key,
       turn: turn,
+      forward: forward,
+      video: c.showsMe,
       group: c.isGroup ? c.chat : null,
       at: DateTime.now().millisecondsSinceEpoch,
     ),
@@ -747,6 +892,7 @@ class Calls extends ChangeNotifier {
     String id, {
     required bool outgoing,
     bool isGroup = false,
+    bool isVideo = false,
     String? caller,
   }) {
     _clear?.cancel();
@@ -757,6 +903,7 @@ class Calls extends ChangeNotifier {
       id,
       outgoing: outgoing,
       isGroup: isGroup,
+      isVideo: isVideo,
       caller: caller,
     );
     // Not while hidden: nothing would be drawn, and an old page could be the
@@ -772,6 +919,8 @@ class Calls extends ChangeNotifier {
       'title': c.name,
       'text': c.isGroup
           ? 'Group call from ${callerName(c)}'
+          : c.isVideo
+          ? 'Incoming video call'
           : 'Incoming voice call',
       'post': !_onScreen,
     }),
@@ -797,7 +946,7 @@ class Calls extends ChangeNotifier {
     if (c.isOver) return letGo();
     c._letGo = letGo;
     await _native('callOn', c.name);
-    await _native('near', !c.speaker);
+    await _screen(c);
   }();
 
   void _noMicrophone(Call c) => _finish(

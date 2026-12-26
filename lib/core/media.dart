@@ -4,6 +4,7 @@ import 'dart:typed_data';
 
 import 'package:crypto/crypto.dart';
 
+import 'large.dart';
 import 'nostr.dart';
 import 'quantum.dart';
 
@@ -32,7 +33,7 @@ bool isPicture(Uint8List b) {
   return b.length <= maxPictureBytes && size == (pictureSide, pictureSide);
 }
 
-enum MediaKind { photo, voice, file }
+enum MediaKind { photo, voice, file, video }
 
 /// What a message says about its attachment.
 class Media {
@@ -44,6 +45,7 @@ class Media {
     this.height = 0,
     this.seconds = 0,
     this.bars = const [],
+    this.poster,
     this.state = MediaState.ready,
   });
 
@@ -51,10 +53,16 @@ class Media {
   final String name;
   final int size;
 
-  /// Photos only.
+  /// Photos and videos only.
   final int width, height;
 
-  /// Voice messages only. [bars] are loudness values from 0 to 15.
+  /// A still from a video, see [isPoster].
+  final Uint8List? poster;
+
+  /// Videos, and files too big for [maxMediaBytes], travel as in large.dart.
+  bool get isLarge => kind == MediaKind.video || size > maxMediaBytes;
+
+  /// Voice messages and videos only. [bars] are loudness values from 0 to 15.
   final int seconds;
   final List<int> bars;
   final MediaState state;
@@ -63,7 +71,12 @@ class Media {
     'k': kind.name,
     'name': name,
     'size': size,
-    if (kind == MediaKind.photo) ...{'w': width, 'h': height},
+    if (kind == MediaKind.photo || kind == MediaKind.video) ...{
+      'w': width,
+      'h': height,
+    },
+    if (kind == MediaKind.video) 's': seconds,
+    if (poster != null) 'still': base64.encode(poster!),
     if (kind == MediaKind.voice) ...{'s': seconds, 'bars': bars},
   };
 
@@ -75,20 +88,30 @@ class Media {
     final kind = MediaKind.values.byName(j['k'] as String);
     final size = j['size'] as int;
     final w = j['w'] as int? ?? 0, h = j['h'] as int? ?? 0;
-    if (size < 1 || size > maxMediaBytes) {
+    final large = kind == MediaKind.video || kind == MediaKind.file;
+    if (size < 1 || size > (large ? maxLargeBytes : maxMediaBytes)) {
       throw const FormatException('bad media size');
     }
-    if (kind == MediaKind.photo &&
+    if ((kind == MediaKind.photo || kind == MediaKind.video) &&
         (w < 1 || h < 1 || w > maxPhotoSide || h > maxPhotoSide)) {
       throw const FormatException('bad photo size');
     }
+    final still = j['still'] as String?;
+    final poster = still == null ? null : base64.decode(still);
+    if (poster != null && !isPoster(poster)) {
+      throw const FormatException('bad still');
+    }
     return Media(
       kind: kind,
+      poster: poster,
       name: cleanFileName(j['name'] as String? ?? ''),
       size: size,
       width: w,
       height: h,
-      seconds: (j['s'] as int? ?? 0).clamp(0, maxVoiceSeconds),
+      seconds: (j['s'] as int? ?? 0).clamp(
+        0,
+        kind == MediaKind.video ? 86400 : maxVoiceSeconds,
+      ),
       bars: [
         for (final b in (j['bars'] as List? ?? const []).take(voiceBars))
           (b as int).clamp(0, 15),
@@ -106,6 +129,9 @@ enum MediaState {
 
   /// The pieces expired or were not what the sender described.
   gone,
+
+  /// Large enough that the user decides whether to load it.
+  offered,
 }
 
 /// Removes paths, control characters and the text direction characters that make

@@ -38,7 +38,24 @@ void _migrate(Database db) {
   if (db.userVersion < 3) _addPictures(db);
   if (db.userVersion < 4) _addQuantum(db);
   if (db.userVersion < 5) _addSafe(db);
+  if (db.userVersion < 6) _addLarge(db);
 }
+
+void _addLarge(Database db) => db.execute('''
+    BEGIN;
+    -- Set for large attachments, see large.dart. Their sym is the seed.
+    ALTER TABLE media ADD COLUMN root BLOB;
+    -- Contents of large attachments, each piece sealed on its own. Written
+    -- before the message exists, so nothing here refers to it.
+    CREATE TABLE pieces(
+      msg TEXT NOT NULL, n INTEGER NOT NULL, data BLOB NOT NULL,
+      UNIQUE(msg, n));
+    CREATE TRIGGER media_gone AFTER DELETE ON media BEGIN
+      DELETE FROM pieces WHERE msg = old.msg;
+    END;
+    PRAGMA user_version = 6;
+    COMMIT;
+  ''');
 
 void _createTables(Database db) {
   db.execute('''

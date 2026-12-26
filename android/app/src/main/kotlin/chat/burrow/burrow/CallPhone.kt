@@ -58,6 +58,7 @@ object CallPhone {
             "ringStop" -> quiet(app)
             "overLock" -> showOverLock(call.arguments == true)
             "near" -> near(app, call.arguments == true)
+            "bright" -> bright(call.arguments == true)
             "callOn" -> {
                 talkingTo = call.arguments as String
                 showOverLock(true)
@@ -72,6 +73,7 @@ object CallPhone {
                 talkingTo = null
                 quiet(app)
                 near(app, false)
+                bright(false)
                 showOverLock(false)
                 awake?.let { if (it.isHeld) it.release() }
                 awake = null
@@ -85,6 +87,15 @@ object CallPhone {
     private fun showOverLock(on: Boolean) {
         overLock = on
         Core.activity?.overLock(on)
+    }
+
+    /** Whether the screen stays on, because there is a picture to see. */
+    var isBright = false
+        private set
+
+    private fun bright(on: Boolean) {
+        isBright = on
+        Core.activity?.bright(on)
     }
 
     /** Keeps the microphone open when the app leaves the screen. */
