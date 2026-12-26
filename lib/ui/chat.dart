@@ -59,6 +59,7 @@ class _ChatPageState extends State<ChatPage> with WidgetsBindingObserver {
     WidgetsBinding.instance.addPostFrameCallback((_) {
       input.text = engine.draft(widget.id);
       sub = engine.changes.listen((_) => _read());
+      engine.links.reach(widget.id);
       _read();
     });
   }
@@ -83,6 +84,7 @@ class _ChatPageState extends State<ChatPage> with WidgetsBindingObserver {
     visible = state == AppLifecycleState.resumed;
     if (visible) {
       _read();
+      engine.links.reach(widget.id);
     } else {
       unawaited(engine.setDraft(widget.id, input.text));
       if (state == AppLifecycleState.paused) {
@@ -216,6 +218,7 @@ class _ChatPageState extends State<ChatPage> with WidgetsBindingObserver {
           .firstOrNull
           ?.id;
       final group = chat.group;
+      final direct = engine.links.isOpen(chat.id);
       return PopScope(
         canPop: !emoji,
         onPopInvokedWithResult: (popped, _) {
@@ -256,13 +259,14 @@ class _ChatPageState extends State<ChatPage> with WidgetsBindingObserver {
                               ],
                             ],
                           ),
-                          if (group != null || chat.timer > 0)
+                          if (group != null || chat.timer > 0 || direct)
                             Text(
                               [
                                 if (group != null)
                                   '${group.members.length} people',
                                 if (chat.timer > 0)
                                   'disappears after ${Engine.describeTimer(chat.timer)}',
+                                if (direct) 'connected directly',
                               ].join(', '),
                               maxLines: 1,
                               overflow: TextOverflow.ellipsis,

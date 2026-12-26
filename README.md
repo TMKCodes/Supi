@@ -3,10 +3,10 @@
 Supi is a private messenger with no central server. You need no account, phone
 number or email address, and it never asks for your address book.
 
-You connect with someone by scanning their one-time invite. Messages are
-end-to-end encrypted and wait on relays run by independent operators until the
-other phone collects them. Calls go directly from phone to phone whenever that is
-possible.
+You connect with someone by scanning their one-time invite. Messages are end-to-end
+encrypted. They go straight to the other phone when both are online, and otherwise
+wait on relays run by independent operators until it collects them. Calls go
+directly from phone to phone whenever that is possible.
 
 > **Supi is new, and nobody independent has audited its security.** Do not rely on
 > it yet if your safety depends on it. [docs/SECURITY.md](docs/SECURITY.md)
@@ -38,8 +38,9 @@ been built or tested there.
 2. **Encryption.** Every message is encrypted with the Signal protocol, then again
    with keys from ML-KEM-1024, which is designed to withstand quantum computers.
 3. **Delivery.** The message is sealed in an envelope that names neither the sender
-   nor the recipient, and left on several [Nostr](https://nostr.com) relays. Each
-   contact writes to a different random address.
+   nor the recipient. If the phones can connect to each other, it goes straight across.
+   Otherwise, and in most group chats, it is left on several
+   [Nostr](https://nostr.com) relays. Each contact writes to a different random address.
 4. **Calls.** The phones exchange keys in encrypted messages, then connect directly
    over WebRTC. If no direct path exists, a Supi relay can pass the encrypted call on,
    provided one of the two uses a relay that is set up for it.
@@ -51,7 +52,9 @@ Two things to know before you use it:
 
 - Relays cannot read messages, but they see your IP address and when you send and
   receive.
-- Everyone in a call with you can see your IP address.
+- People in your chat list can see your IP address, because the phones connect to each
+  other. You can turn that off for messages in the settings. Everyone in a call with
+  you can see it as well.
 
 ## Not there yet
 
@@ -63,7 +66,7 @@ Two things to know before you use it:
   loses the identity and all messages
 - Notifications and incoming calls on iOS while the app is closed, which need
   Apple's push service
-- Direct delivery between phones on the same Wi-Fi
+- Finding phones on the same Wi-Fi without internet
 
 ## Get it
 
@@ -112,6 +115,7 @@ explains how to use it in Supi and how to set one up on a server.
 | `lib/core/engine.dart` | Contacts, groups, sending, receiving, retries |
 | `lib/core/nostr.dart` | Outer envelope that hides who is talking |
 | `lib/core/relay_pool.dart` | Connections to relays |
+| `lib/core/engine_links.dart`, `lib/wire.dart` | Messages and files straight to the other phone |
 | `lib/core/quantum.dart` | Quantum resistant layer |
 | `lib/core/media.dart` | Splitting, sealing and checking attachments |
 | `lib/core/large.dart`, `lib/core/engine_large.dart` | Videos and big files, sent piece by piece |

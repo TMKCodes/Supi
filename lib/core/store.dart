@@ -39,7 +39,20 @@ void _migrate(Database db) {
   if (db.userVersion < 4) _addQuantum(db);
   if (db.userVersion < 5) _addSafe(db);
   if (db.userVersion < 6) _addLarge(db);
+  if (db.userVersion < 7) _addDirect(db);
 }
+
+void _addDirect(Database db) => db.execute('''
+    BEGIN;
+    -- Attachments whose message has left, while the recipient still fetches the
+    -- contents from this phone.
+    CREATE TABLE direct(
+      msg TEXT NOT NULL REFERENCES media(msg) ON DELETE CASCADE,
+      contact TEXT NOT NULL REFERENCES contacts(id) ON DELETE CASCADE,
+      PRIMARY KEY(msg, contact));
+    PRAGMA user_version = 7;
+    COMMIT;
+  ''');
 
 void _addLarge(Database db) => db.execute('''
     BEGIN;

@@ -20,6 +20,7 @@ import 'ui/home.dart';
 import 'ui/lock.dart';
 import 'ui/theme.dart';
 import 'ui/welcome.dart';
+import 'wire.dart';
 
 void main() {
   WidgetsFlutterBinding.ensureInitialized();
@@ -67,13 +68,19 @@ class Session extends ChangeNotifier {
   @visibleForTesting
   List<String>? relays;
 
+  /// Tests have no WebRTC.
+  @visibleForTesting
+  bool directly = Platform.isAndroid || Platform.isIOS;
+
   void create(String name) {
     _run(Engine.create(db!, name, relays: relays));
     notifyListeners();
   }
 
   void _run(Engine e) {
-    engine = e..start();
+    engine = e;
+    if (directly) e.links.openWire = WebRtcWire.open;
+    e.start();
     lock.attach(e);
     notifier.attach(e);
     calls.attach(e);

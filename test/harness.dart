@@ -90,6 +90,7 @@ Future<void> befriend(Device a, Device b) async {
 /// Takes the database back to version 4, before what people wrote was sealed.
 void unseal(Database db) {
   db.execute('''
+    DROP TABLE direct;
     DROP TRIGGER media_gone;
     DROP TABLE pieces;
     ALTER TABLE media DROP COLUMN root;

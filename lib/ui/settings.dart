@@ -46,6 +46,18 @@ class SettingsPage extends StatelessWidget {
             value: engine.sendsReadReceipts,
             onChanged: engine.setReadReceipts,
           ),
+          SwitchListTile(
+            secondary: const Icon(Icons.swap_horiz),
+            title: const Text('Send directly when possible'),
+            subtitle: const Text(
+              'Messages and files go straight to the other phone when both are '
+              'online. Your contacts can then see your IP address, also when you '
+              'do nothing. When off, only relays carry them',
+            ),
+            isThreeLine: true,
+            value: engine.sendsDirectly,
+            onChanged: engine.setSendsDirectly,
+          ),
           if (lock.supported) const LockTile(),
           SwitchListTile(
             secondary: const Icon(Icons.screenshot_outlined),

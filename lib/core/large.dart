@@ -78,15 +78,23 @@ class LargeKeys {
 
 /// Looks like any other envelope, but skips its elliptic curve step: the key
 /// here is stronger than that and known only to the recipients.
-NostrEvent _seal(LargeKeys k, int n, Uint8List piece) {
+NostrEvent _seal(LargeKeys k, int n, Uint8List piece, bool signed) {
   // Rounded up, so that relays do not learn the exact size. The number at the
   // end tells the recipient which piece this is.
   final room = (piece.length + 2047) ~/ 2048 * 2048;
   final padded = Uint8List(room + 4)..setAll(0, piece);
   ByteData.sublistView(padded).setInt32(room, n);
-  return envelope(
-    base64.encode([2, ...Quantum.seal(k.key, _context, padded)]),
-    k.boxOf(n).pub,
+  final content = base64.encode([2, ...Quantum.seal(k.key, _context, padded)]);
+  if (signed) return envelope(content, k.boxOf(n).pub);
+  // Only relays look at the rest, and signing takes a phone a while.
+  return NostrEvent(
+    id: '',
+    pubkey: '',
+    createdAt: 0,
+    kind: giftWrapKind,
+    tags: const [],
+    content: content,
+    sig: '',
   );
 }
 
@@ -140,12 +148,13 @@ List<NostrEvent> envelopes(
   String msg,
   int first,
   List<(Uint8List pen, Uint8List stored)> pieces,
-  Uint8List seed,
-) {
+  Uint8List seed, {
+  bool signed = true,
+}) {
   final k = LargeKeys(seed);
   return [
     for (final (i, p) in loadPieces(msg, first, pieces).indexed)
-      _seal(k, first + i, p),
+      _seal(k, first + i, p, signed),
   ];
 }
 

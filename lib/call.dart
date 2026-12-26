@@ -142,6 +142,9 @@ class Call {
   Timer? _limit;
   Future<void>? _ready;
   Future<void> Function()? _letGo;
+
+  /// Whether this call ever opened the microphone.
+  bool _hadSound = false;
   Future<void> _closing = Future.value();
 
   bool get isOver => stage == CallStage.over;
@@ -945,6 +948,7 @@ class Calls extends ChangeNotifier {
     final letGo = await _microphone();
     if (c.isOver) return letGo();
     c._letGo = letGo;
+    c._hadSound = true;
     await _native('callOn', c.name);
     await _screen(c);
   }();
@@ -1008,6 +1012,12 @@ class Calls extends ChangeNotifier {
       final letGo = c._letGo;
       c._letGo = null;
       await letGo?.call();
+      // Android gives the sound back to other apps only once no connection is
+      // left. Waits until the goodbye has gone out.
+      final engine = _engine;
+      Timer(const Duration(seconds: 2), () {
+        if (!busy && c._hadSound) engine?.links.closeAll();
+      });
     });
     if (quiet) return;
     // Also locks the phone again, while the screen still shows only the call.

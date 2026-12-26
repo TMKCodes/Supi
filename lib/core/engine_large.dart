@@ -130,8 +130,9 @@ extension LargeMedia on Engine {
     String id,
     int first,
     List<(Uint8List, Uint8List)> part,
-    Uint8List seed,
-  ) => Isolate.run(() => envelopes(id, first, part, seed));
+    Uint8List seed, {
+    bool signed = true,
+  }) => Isolate.run(() => envelopes(id, first, part, seed, signed: signed));
 
   static Future<Uint8List?> _listAway(
     List<NostrEvent> events,
@@ -214,6 +215,9 @@ extension LargeMedia on Engine {
               as int;
       return n / total;
     }
+    if (db.select('SELECT 1 FROM direct WHERE msg = ?', [msg]).isNotEmpty) {
+      return _handedOut[msg] ?? 0;
+    }
     if (m['state'] != MediaState.ready.index ||
         db.select('SELECT 1 FROM outbox WHERE msg = ? AND due = ?', [
           msg,
@@ -262,17 +266,11 @@ extension LargeMedia on Engine {
   /// this big, or it would eat up the sender's mobile data.
   Future<bool> _uploadLarge() async {
     if (safe.locked) return false;
-    final rows = db.select(
-      'SELECT DISTINCT o.msg FROM outbox o JOIN contacts c ON c.id = o.contact '
-      'JOIN media m ON m.msg = o.msg '
-      'WHERE m.root IS NOT NULL AND o.due = ? AND c.send_box IS NOT NULL '
-      'ORDER BY o.id',
-      [heldDue],
-    );
+    await _offerDirectly();
     var left = false;
-    for (final r in rows) {
+    for (final msg in _toUpload(large: true)) {
       if (_closed) return false;
-      if (!await _uploadOne(r['msg'] as String)) left = true;
+      if (!await _uploadOne(msg)) left = true;
     }
     return left;
   }
@@ -297,18 +295,14 @@ extension LargeMedia on Engine {
     final lists = listCount(media.size);
     final total = largeCount(media.size) + lists;
     final people = <String, List<String>>{};
-    for (final c in db.select(
-      'SELECT c.id, c.relays FROM outbox o JOIN contacts c ON c.id = o.contact '
-      'WHERE o.msg = ? AND o.due = ? AND c.send_box IS NOT NULL',
-      [msg, heldDue],
-    )) {
-      final urls = (jsonDecode(c['relays'] as String) as List).cast<String>();
+    for (final c in _needRelays(msg).entries) {
+      final urls = c.value;
       // Those that worked before come first, then those that hold most of it.
       int rank(String u) =>
           (pool.refusal(u) == null ? 0 : 100000) +
           (pool.isConnected(u) ? 0 : 10000) -
           _sentTo(msg, u);
-      people[c['id'] as String] =
+      people[c.key] =
           (urls.toList()..sort((a, b) => rank(a).compareTo(rank(b))))
               .take(2)
               .toList();
@@ -327,10 +321,7 @@ extension LargeMedia on Engine {
       if (ready.isEmpty) return;
       await _tx(() {
         for (final c in ready) {
-          db.execute(
-            'UPDATE outbox SET due = 1 WHERE msg = ? AND contact = ? AND due = ?',
-            [msg, c, heldDue],
-          );
+          _onRelay(msg, c);
         }
       });
       released.addAll(ready);
@@ -416,7 +407,7 @@ extension LargeMedia on Engine {
   Future<bool> _collectOne(String msg) async {
     final media = _media(msg);
     final m = db.select(
-      'SELECT m.sym, m.root, m.hashes, x.at FROM media m '
+      'SELECT m.sym, m.root, m.hashes, x.at, x.sender FROM media m '
       'JOIN messages x ON x.id = m.msg WHERE m.msg = ?',
       [msg],
     ).firstOrNull;
@@ -430,19 +421,23 @@ extension LargeMedia on Engine {
     for (final r in db.select('SELECT n FROM pieces WHERE msg = ?', [msg])) {
       wanted.remove(r['n']);
     }
+    final from = m['sender'] as String;
     // Relays that could not be asked for something that is missing.
     var silent = false;
     for (var b = 0; b * piecesPerBox <= count; b++) {
       final here = {
         for (var i = 0; i < piecesPerBox; i++) b * piecesPerBox + i,
       };
-      for (final url in _homeRelays) {
+      // The sender's phone first, if there is a connection to it.
+      for (final url in [null, ..._homeRelays]) {
         if (hashes.isNotEmpty && !here.any(wanted.contains)) break;
         if (_closed) return false;
-        final events = await pool.collect(url, keys.box(b));
+        final events = url == null
+            ? await links.fetch(from, msg, b)
+            : await pool.collect(url, keys.box(b));
         if (_closed) return false;
         if (events == null) {
-          silent = true;
+          if (url != null) silent = true;
           continue;
         }
         if (events.isEmpty) continue;
@@ -513,6 +508,7 @@ extension LargeMedia on Engine {
       ]);
       if (!whole) db.execute('DELETE FROM pieces WHERE msg = ?', [msg]);
     });
+    if (whole) links.got(from, msg);
     return whole || old;
   }
 }

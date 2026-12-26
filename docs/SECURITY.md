@@ -91,6 +91,27 @@ message. The recipient forgets the key after collecting.
 - Received photos must be JPEG and at most 4096 pixels a side. They are still
   decoded by the phone's own image code, as in other messengers. So are videos.
 
+## Direct delivery
+
+When both phones are online, messages and attachments between two people go straight
+from phone to phone. They use the same sealed envelopes that relays get, so nothing
+about the encryption changes. The connection is WebRTC, and the messages that set it up
+are ordinary encrypted messages, which also carry the fingerprint of its certificate.
+
+- **Everyone in your chat list can learn your IP address while your phone is online,
+  without you doing anything**, because the phone answers when theirs wants to connect.
+  "Send directly when possible" in the settings turns this off. It is on by default.
+- People known only from a group are never connected to. Group messages use a direct
+  connection only if one to that person is already open.
+- Relays still see the short exchange that sets up a connection, and that both phones
+  are online. They no longer see each message, its size or its time.
+- The address servers named under "Calls" see your address each time a connection is
+  set up. The network provider sees which address you exchange data with.
+- An envelope counts as sent only once the other phone has stored it. Otherwise it goes
+  through the relays. A phone hands out an attachment only to the people it was sent
+  to, and not while locked.
+- A connection closes after 2 minutes without use, or 30 seconds in the background.
+
 ## Calls
 
 Sound and picture go directly from phone to phone over WebRTC whenever a direct path
@@ -98,8 +119,8 @@ exists. The
 messages that set up a call are ordinary encrypted messages.
 
 - **Whoever you call or answer learns your IP address**, which reveals your network
-  provider and rough location. An incoming call reveals nothing until it is
-  answered, except that the phone is on. People known
+  provider and rough location. An incoming call by itself reveals nothing until it is
+  answered, except that the phone is on. See also "Direct delivery". People known
   only from a group can ring you through that group, but not directly.
 - To find a path, each phone asks `stun.nextcloud.com` and `stun.cloudflare.com`
   for its public address when it calls or answers. They see that address and the
@@ -206,8 +227,8 @@ What it cannot do:
 | Relay | No | No names or keys | **Yes** | **Yes**, size rounded up |
 | Relay that passes on calls | No | Two IP addresses that call each other | **Yes** | **Yes** |
 | Network provider | No | No | Yes | Yes, and which relays |
-| Contact | Yes | No | In a call, or if they run a relay you use | Yes |
-| Address lookup server | No | No | When you call or answer | Time of calls |
+| Contact | Yes | No | **Yes**, unless direct delivery is off. Then in a call, or if they run a relay you use | Yes |
+| Address lookup server | No | No | When a call or direct connection starts | Time of those |
 
 ## Known limits
 

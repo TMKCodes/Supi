@@ -20,6 +20,7 @@ import 'safe.dart';
 import 'store.dart';
 
 part 'engine_large.dart';
+part 'engine_links.dart';
 
 typedef Json = Map<String, dynamic>;
 
@@ -74,6 +75,10 @@ class Engine {
   /// and put away, but nothing can be read.
   final Safe safe;
   late final RelayPool pool;
+  late final Links links = Links._(this);
+
+  /// How much of a large attachment somebody has fetched from this phone.
+  final _handedOut = <String, double>{};
 
   /// This user's identity key.
   late final String me;
@@ -85,6 +90,7 @@ class Engine {
 
   final _calls = StreamController<CallSignal>.broadcast();
   final _heardCalls = <CallSignal>[];
+  final _heardLinks = <(String, Json)>[];
 
   /// What other phones say about calls, once safely stored as received.
   Stream<CallSignal> get calls => _calls.stream;
@@ -162,6 +168,7 @@ class Engine {
     _collects.stop();
     _largeUploads.stop();
     _largeCollects.stop();
+    links.closeAll();
     await pool.close();
     await _pumpWork;
     await _uploads.work;
@@ -657,6 +664,7 @@ class Engine {
   /// Deletes the chat, the keys and the mailbox. The other person has no way
   /// to reach this device afterwards.
   Future<void> removeContact(String id) async {
+    links.forget(id);
     await _tx(() {
       db.execute('DELETE FROM chats WHERE id = ?', [id]);
       db.execute('DELETE FROM contacts WHERE id = ?', [id]);
@@ -1253,7 +1261,8 @@ class Engine {
       if (job == null) return;
       final (row, sealed, box, relays) = job;
       final event = await _wrapAway(sealed, box);
-      final ok = await pool.publish(relays, event);
+      final ok =
+          await links.deliver(id, event) || await pool.publish(relays, event);
       if (_closed) return;
       await _tx(() => _afterPublish(row, ok));
       if (!ok) return;
@@ -1270,6 +1279,15 @@ class Engine {
       [id, _now],
     ).firstOrNull;
     if (c == null || c['send_box'] == null || row == null) return null;
+    if (row['msg'] != null &&
+        db.select('SELECT 1 FROM messages WHERE id = ? AND chat = ?', [
+          row['msg'],
+          id,
+        ]).isNotEmpty) {
+      links.reach(id);
+    }
+    // Setting up the connection must not wait for itself.
+    if ((row['due'] as int) > 0 && links._holds(id)) return null;
     var sealed = row['sealed'] as String?;
     if (sealed == null) {
       final text = row['closed'] == 0
@@ -1551,16 +1569,11 @@ class Engine {
   Future<bool> _uploadAll() async {
     // Unlocking tries again.
     if (safe.locked) return false;
-    final rows = db.select(
-      'SELECT DISTINCT o.msg FROM outbox o JOIN contacts c ON c.id = o.contact '
-      'JOIN media m ON m.msg = o.msg '
-      'WHERE m.root IS NULL AND o.due = ? AND c.send_box IS NOT NULL ORDER BY o.id',
-      [heldDue],
-    );
+    await _offerDirectly();
     var left = false;
-    for (final r in rows) {
+    for (final msg in _toUpload(large: false)) {
       if (_closed) return false;
-      if (!await _upload(r['msg'] as String)) left = true;
+      if (!await _upload(msg)) left = true;
     }
     return left;
   }
@@ -1575,14 +1588,9 @@ class Engine {
     if (data == null || sym == null) return false;
     final box = m['box'] as String;
     final waiting = <String, List<String>>{};
-    for (final c in db.select(
-      'SELECT c.id, c.relays FROM outbox o JOIN contacts c ON c.id = o.contact '
-      'WHERE o.msg = ? AND o.due = ? AND c.send_box IS NOT NULL',
-      [msg, heldDue],
-    )) {
-      for (final url
-          in (jsonDecode(c['relays'] as String) as List).cast<String>()) {
-        (waiting[url] ??= []).add(c['id'] as String);
+    for (final c in _needRelays(msg).entries) {
+      for (final url in c.value) {
+        (waiting[url] ??= []).add(c.key);
       }
     }
     // Relays move through the pieces together, so each is sealed only once.
@@ -1627,10 +1635,7 @@ class Engine {
           // One relay with every piece is enough to let the message go.
           await _tx(() {
             for (final c in e.value) {
-              db.execute(
-                'UPDATE outbox SET due = 1 WHERE msg = ? AND contact = ? AND due = ?',
-                [msg, c, heldDue],
-              );
+              _onRelay(msg, c);
             }
           });
           released.addAll(e.value);
@@ -1664,7 +1669,7 @@ class Engine {
 
   Future<bool> _collect(String msg) async {
     final m = db.select(
-      'SELECT m.hashes, m.box, m.box_priv, m.sym, x.at FROM media m '
+      'SELECT m.hashes, m.box, m.box_priv, m.sym, x.at, x.sender FROM media m '
       'JOIN messages x ON x.id = m.msg WHERE m.msg = ?',
       [msg],
     ).firstOrNull;
@@ -1678,14 +1683,19 @@ class Engine {
     final count = pieceCount(media.size);
     final parts = <int, Uint8List>{};
     var asked = 0;
+    final from = m['sender'] as String;
+    final near = await links.fetch(from, msg, 0);
+    if (near != null) {
+      parts.addAll(await _openAway(near, box.priv, sym, hashes));
+    }
     for (final url in _homeRelays) {
+      if (parts.length == count) break;
       if (_closed) return false;
       final events = await pool.collect(url, box);
       if (events == null) continue;
       asked++;
       if (events.isEmpty) continue;
       parts.addAll(await _openAway(events, box.priv, sym, hashes));
-      if (parts.length == count) break;
     }
     if (_closed) return false;
     if (parts.length == count) {
@@ -1703,6 +1713,7 @@ class Engine {
           ],
         ),
       );
+      links.got(from, msg);
       return true;
     }
     // Relays drop the pieces after a while. Only give up once every relay
@@ -1797,6 +1808,7 @@ class Engine {
     for (final (id, box, _, env) in opened) {
       final fresh = <Message>[];
       _heardCalls.clear();
+      _heardLinks.clear();
       var mailChanged = false;
       try {
         if (_closed) return;
@@ -1811,6 +1823,7 @@ class Engine {
       } catch (_) {
         // Forged, replayed or damaged. The transaction was rolled back.
         _heardCalls.clear();
+        _heardLinks.clear();
         if (_closed) return;
         await _tx(() => _markSeen(id));
       }
@@ -1818,6 +1831,9 @@ class Engine {
       if (mailChanged) _listen();
       fresh.forEach(_incoming.add);
       _heardCalls.forEach(_calls.add);
+      for (final (contact, p) in _heardLinks.toList()) {
+        links._signalled(contact, p);
+      }
     }
     _pumpSoon();
     // Someone may have become reachable who an attachment is waiting for.
@@ -2072,6 +2088,14 @@ class Engine {
           if (id != null) fresh.add(message(id)!);
         } else {
           _heardCalls.add(s);
+        }
+      case 'link':
+        final sdp = p['sdp'] as String?;
+        if (p['id'] is! String || (sdp != null && sdp.length > 16000)) {
+          throw const FormatException('bad link');
+        }
+        if (gid == null && _now - (p['at'] as int) < callLife.inMilliseconds) {
+          _heardLinks.add((from, p));
         }
       case 'react':
         final emoji = p['e'] as String?;
