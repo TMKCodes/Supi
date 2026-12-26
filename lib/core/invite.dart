@@ -23,6 +23,7 @@ class Invite {
     required this.name,
     required this.relays,
     required this.code,
+    required this.account,
   });
 
   static const prefix = 'supi:';
@@ -41,7 +42,14 @@ class Invite {
   final List<String> relays;
   final String code;
 
+  /// Whom it leads to. Differs from [id] when a linked device made it.
+  final String account;
+
   String get id => toHex(identity.serialize());
+
+  /// What the main device signs about a linked one.
+  static String certified(String account, String device) =>
+      'supi member 1|$account|$device';
   bool get isExpired => DateTime.now().millisecondsSinceEpoch > expires;
 
   /// Relays that are not on the built-in list. Their operators would learn the
@@ -60,6 +68,7 @@ class Invite {
     required int expires,
     required String name,
     required List<String> relays,
+    ({String account, String cert})? linked,
   }) {
     final b = BytesBuilder();
     void u32(int v) =>
@@ -71,7 +80,7 @@ class Invite {
         ..add(e);
     }
 
-    b.addByte(1);
+    b.addByte(linked == null ? 1 : 2);
     b.add(identity.getPublicKey().serialize());
     u32(registration);
     u32(preKey.id);
@@ -84,6 +93,11 @@ class Invite {
     str(name);
     b.addByte(relays.length);
     relays.forEach(str);
+    if (linked != null) {
+      b
+        ..add(fromHex(linked.account))
+        ..add(base64.decode(linked.cert));
+    }
     final body = b.toBytes();
     final sig = Curve.calculateSignature(identity.getPrivateKey(), body);
     return prefix + base64Url.encode([...body, ...sig]).replaceAll('=', '');
@@ -103,12 +117,32 @@ class Invite {
       int u32() => ByteData.sublistView(take(4)).getUint32(0);
       String str() => utf8.decode(take(take(1)[0]));
 
-      if (take(1)[0] != 1) throw const FormatException('unsupported version');
+      final version = take(1)[0];
+      if (version != 1 && version != 2) {
+        throw const FormatException('unsupported version');
+      }
       final identity = IdentityKey.fromBytes(take(33), 0);
       if (!Curve.verifySignature(identity.publicKey, body, sig)) {
         throw const FormatException('bad signature');
       }
+      // Comes last, but decides who this is.
+      var account = toHex(identity.serialize());
+      final end = version == 1 ? body.length : body.length - 97;
+      if (version == 2) {
+        final key = IdentityKey.fromBytes(body.sublist(end, end + 33), 0);
+        if (!Curve.verifySignature(
+          key.publicKey,
+          Uint8List.fromList(
+            utf8.encode(certified(toHex(key.serialize()), account)),
+          ),
+          body.sublist(end + 33),
+        )) {
+          throw const FormatException('not a device of this account');
+        }
+        account = toHex(key.serialize());
+      }
       final invite = Invite._(
+        account: account,
         identity: identity,
         registration: u32(),
         preKeyId: u32(),
@@ -124,7 +158,7 @@ class Invite {
         ],
         code: prefix + m[1]!,
       );
-      if (at != body.length ||
+      if (at != end ||
           invite.relays.isEmpty ||
           invite.relays.length > maxRelays ||
           invite.relays.contains('')) {

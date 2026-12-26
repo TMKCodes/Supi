@@ -30,6 +30,8 @@ run there.
 - Safety numbers, an encrypted database and screenshot blocking
 - An app lock that encrypts your messages with a passphrase of their own. The PIN or
   password of the device does not open it, and calls and notifications still arrive
+- One account on up to three phones and computers. Each has the same chats and works
+  while the others are off
 - Moving your account, contacts and chats to another phone or computer, or removing
   them from this one
 - Profile pictures and a built-in emoji panel
@@ -65,11 +67,9 @@ Two things to know before you use it:
   [relay of your own](docs/RELAY.md) that passes on calls. The public ones do not.
   Networks that block UDP altogether are not covered
 - Video in group calls
-- Using several devices as one. A computer is a contact of its own, with its own chats
 - On computers: scanning invites with a camera (paste them instead), and on Linux
   playing videos and blocking screenshots
-- Backups. Losing the phone
-  loses the identity and all messages
+- Backups. Losing all of your devices loses the identity and all messages
 - Notifications and incoming calls on iOS while the app is closed, which need
   Apple's push service
 - Finding phones on the same Wi-Fi without internet
@@ -140,7 +140,8 @@ explains how to use it in Supi and how to set one up on a server.
 | `android/.../CallPhone.kt` | Ringtone, lock screen and microphone service |
 | `lib/scan.dart`, `lib/ui/scanner.dart` | Reading invite codes with the camera |
 | `lib/core/safe.dart`, `android/.../Chip.kt` | Encryption of stored messages with the passphrase |
-| `lib/core/move.dart`, `lib/move.dart`, `lib/ui/move.dart` | Moving to another device |
+| `lib/core/engine_devices.dart` | Several devices for one account |
+| `lib/core/move.dart`, `lib/move.dart`, `lib/ui/move.dart` | Linking and moving to another device |
 | `lib/lock.dart`, `android/.../Lock.kt` | When the app locks |
 | `lib/desk.dart`, `windows/runner/desk.cpp`, `linux/runner/desk.cc`, `macos/Runner/MainFlutterWindow.swift` | What computers need: ringing, notifications, going on when the window is closed |
 | `lib/ui/` | Interface |

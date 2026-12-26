@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io' show File;
 import 'dart:isolate';
 import 'dart:math';
 import 'dart:typed_data';
@@ -19,6 +20,7 @@ import 'relay_pool.dart';
 import 'safe.dart';
 import 'store.dart';
 
+part 'engine_devices.dart';
 part 'engine_large.dart';
 part 'engine_links.dart';
 
@@ -30,7 +32,8 @@ typedef Json = Map<String, dynamic>;
 /// so a crash can never separate a ratchet step from the message it decrypted.
 class Engine {
   Engine._(this.db) : _signal = SqlSignalStore(db), safe = Safe(db) {
-    me = SqlSignalStore.idOf(_signal.identityPublic);
+    self = SqlSignalStore.idOf(_signal.identityPublic);
+    me = db.get('account') ?? self;
     pool = RelayPool(
       onEvents: _onEvents,
       sinceFor: _since,
@@ -80,8 +83,14 @@ class Engine {
   /// How much of a large attachment somebody has fetched from this phone.
   final _handedOut = <String, double>{};
 
-  /// This user's identity key.
+  /// This user's identity key: the one of the account's main device.
   late final String me;
+
+  /// The identity key of this device. The same as [me] on the main one.
+  late final String self;
+
+  /// Called when the main device has taken this one off the account.
+  void Function()? onUnlinked;
 
   final _changes = StreamController<void>.broadcast();
   final _incoming = StreamController<Message>.broadcast();
@@ -131,7 +140,16 @@ class Engine {
     db.execute('DELETE FROM pieces WHERE msg NOT IN (SELECT msg FROM media)');
     sweep();
     unawaited(
-      _tx(_askWhereMissing).then((_) => _pumpSoon()).catchError((_) {}),
+      _tx(() {
+            _askWhereMissing();
+            return _meet();
+          })
+          .then((changed) {
+            if (changed) _listen();
+            if (db.get('unlinked') != null) onUnlinked?.call();
+            _pumpSoon();
+          })
+          .catchError((_) {}),
     );
     _sweeper = Timer.periodic(const Duration(seconds: 1), (_) => sweep());
     _listen();
@@ -241,13 +259,18 @@ class Engine {
       (jsonDecode(db.get('relays')!) as List).cast<String>();
   bool get sendsReadReceipts => db.get('receipts') != '0';
 
-  Future<void> setReadReceipts(bool on) =>
-      _tx(() => db.put('receipts', on ? '1' : '0'));
+  Future<void> setReadReceipts(bool on) async {
+    await _tx(() {
+      db.put('receipts', on ? '1' : '0');
+      _send(me, {'t': 'prefs', 'receipts': on});
+    });
+    _pumpSoon();
+  }
 
   Future<void> setName(String name) => _tx(() {
     db.put('name', cleanName(name));
-    for (final c in db.select('SELECT id FROM contacts')) {
-      _queue(c['id'] as String, {'t': 'profile', 'name': this.name});
+    for (final a in _accounts) {
+      _send(a, {'t': 'profile', 'name': this.name});
     }
   });
 
@@ -273,8 +296,9 @@ class Engine {
         me,
       ]).firstOrNull?['version'];
       _storePicture(me, jpg, max(_now, (before as int? ?? 0) + 1));
-      for (final c in db.select('SELECT id FROM contacts')) {
-        _sendPicture(c['id'] as String);
+      final p = _myPicture!;
+      for (final a in _accounts) {
+        _send(a, p);
       }
     });
     _pumpSoon();
@@ -289,17 +313,21 @@ class Engine {
     _pictures.remove(id);
   }
 
-  void _sendPicture(String contact) {
+  void _sendPicture(String device) {
+    if (_myPicture case final p?) _queue(device, p);
+  }
+
+  Json? get _myPicture {
     final r = db.select('SELECT * FROM pictures WHERE id = ?', [
       me,
     ]).firstOrNull;
-    if (r == null) return;
+    if (r == null) return null;
     final data = r['data'] as Uint8List?;
-    _queue(contact, {
+    return {
       't': 'picture',
       'v': r['version'],
       if (data != null) 'jpg': base64.encode(data),
-    });
+    };
   }
 
   /// Changes where contacts deliver to. Old relays stay in use for a while so
@@ -565,29 +593,45 @@ class Engine {
       expires: expires,
       name: name,
       relays: relays,
+      linked: isMain ? null : (account: me, cert: db.get('cert')!),
     );
   }
 
   /// Returns the chat with the inviter.
   Future<String> acceptInvite(Invite invite) async {
-    if (invite.id == me) throw const FormatException('own invite');
+    if (invite.account == me) throw const FormatException('own invite');
     if (invite.isExpired) throw const FormatException('expired');
     await _tx(() => _acceptInvite(invite, hidden: false));
     _listen();
     _pumpSoon();
-    return invite.id;
+    return invite.account;
   }
 
-  Future<void> _acceptInvite(Invite invite, {required bool hidden}) async {
+  /// Connects to the one device that made [invite], and unless [hidden] shows
+  /// its account as a contact.
+  ///
+  /// A device that is just being linked cannot say yet whose it is, so [owner]
+  /// does.
+  Future<void> _acceptInvite(
+    Invite invite, {
+    required bool hidden,
+    String? owner,
+  }) async {
+    final account = owner ?? invite.account;
+    if (_revOf(account) > 0 && !_isListed(account, invite.id)) {
+      throw const FormatException('no longer a device of theirs');
+    }
     final known = db.select(
-      'SELECT send_box, hidden FROM contacts WHERE id = ?',
+      'SELECT send_box, owner FROM contacts WHERE id = ?',
       [invite.id],
     ).firstOrNull;
+    if (known != null && known['owner'] != account) {
+      throw const FormatException('belongs to somebody else');
+    }
+    final before = contact(account);
+    if (account != me) _addPeer(account, account, invite.name);
     if (known != null && known['send_box'] != null) {
-      if (!hidden && known['hidden'] == 1) {
-        db.execute('UPDATE contacts SET hidden = 0 WHERE id = ?', [invite.id]);
-        _ensureChat(invite.id);
-      }
+      if (!hidden && _unhide(account)) _shareContact(account);
       // Scanning again repairs a contact whose copy of this chat was deleted.
       if (hidden) return;
     }
@@ -596,14 +640,14 @@ class Engine {
       SqlSignalStore.address(invite.id),
     ).processPreKeyBundle(invite.bundle);
     db.execute(
-      '''INSERT INTO contacts(id, name, send_box, relays, hidden) VALUES(?,?,?,?,?)
+      '''INSERT INTO contacts(id, name, send_box, relays, hidden, owner) VALUES(?,?,?,?,1,?)
          ON CONFLICT(id) DO UPDATE SET send_box = excluded.send_box, relays = excluded.relays''',
       [
         invite.id,
         cleanName(invite.name),
         invite.mailbox,
         jsonEncode(invite.relays),
-        hidden ? 1 : 0,
+        account,
       ],
     );
     final box = NostrKey.generate();
@@ -620,15 +664,29 @@ class Engine {
       'name': name,
       'box': box.pub,
       'relays': relays,
+      'list': ?_listOf(me)?.toJson(),
       ..._newAsk(invite.id),
     }, first: true);
     _sendPicture(invite.id);
     if (!hidden) {
-      _ensureChat(invite.id);
-      if (known == null) {
-        _note(invite.id, 'You added ${cleanName(invite.name)}');
+      final isNew = _unhide(account);
+      if (before == null) {
+        _note(account, 'You added ${cleanName(invite.name)}');
       }
+      if (isNew) _shareContact(account);
     }
+  }
+
+  /// Puts [account] into the contacts and chats. Whether it was not there yet.
+  bool _unhide(String account) {
+    final isNew = db.select(
+      'SELECT 1 FROM contacts c JOIN chats ON chats.id = c.id '
+      'WHERE c.id = ? AND c.hidden = 0',
+      [account],
+    ).isEmpty;
+    db.execute('UPDATE contacts SET hidden = 0 WHERE id = ?', [account]);
+    _ensureChat(account);
+    return isNew;
   }
 
   void _ensureChat(String id) => db.execute(
@@ -636,12 +694,16 @@ class Engine {
     [id, _now],
   );
 
-  Future<void> setVerified(String id, bool verified) => _tx(
-    () => db.execute('UPDATE contacts SET verified = ? WHERE id = ?', [
-      verified ? 1 : 0,
-      id,
-    ]),
-  );
+  Future<void> setVerified(String id, bool verified) async {
+    await _tx(() {
+      db.execute('UPDATE contacts SET verified = ? WHERE id = ?', [
+        verified ? 1 : 0,
+        id,
+      ]);
+      _send(me, {'t': 'verified', 'id': id, 'v': verified});
+    });
+    _pumpSoon();
+  }
 
   /// Sixty digits that match on both phones only when nobody is in between.
   Future<String> safetyNumber(String contact) => _safetyNumber(me, contact);
@@ -662,18 +724,26 @@ class Engine {
       });
 
   /// Deletes the chat, the keys and the mailbox. The other person has no way
-  /// to reach this device afterwards.
+  /// to reach this user afterwards.
   Future<void> removeContact(String id) async {
-    links.forget(id);
     await _tx(() {
-      db.execute('DELETE FROM chats WHERE id = ?', [id]);
-      db.execute('DELETE FROM contacts WHERE id = ?', [id]);
-      db.execute('DELETE FROM pictures WHERE id = ?', [id]);
-      _pictures.remove(id);
-      db.execute('DELETE FROM sessions WHERE addr = ?', [id]);
-      db.execute('DELETE FROM held WHERE contact = ?', [id]);
+      _forgetContact(id);
+      _send(me, {'t': 'forget', 'id': id});
     });
     _listen();
+    _pumpSoon();
+  }
+
+  void _forgetContact(String id) {
+    if (id == me) return;
+    db.execute('DELETE FROM chats WHERE id = ?', [id]);
+    for (final d in {id, ...devicesOf(id)}) {
+      _dropPeer(d);
+    }
+    db.execute('DELETE FROM lists WHERE account = ?', [id]);
+    db.execute('DELETE FROM pictures WHERE id = ?', [id]);
+    _pictures.remove(id);
+    db.execute('DELETE FROM held WHERE contact = ?', [id]);
   }
 
   // --- groups --------------------------------------------------------------
@@ -725,9 +795,8 @@ class Engine {
   }
 
   void _announce(Group g, Iterable<String> to) {
-    for (final m in to) {
-      if (m == me) continue;
-      _queue(m, {
+    for (final m in {...to, me}) {
+      _send(m, {
         't': 'group',
         'g': g.id,
         'rev': g.rev,
@@ -746,9 +815,10 @@ class Engine {
       final g = group(id)!;
       if (g.active) {
         for (final m in g.members.keys) {
-          if (m != me) _queue(m, {'t': 'leave', 'g': id});
+          if (m != me) _send(m, {'t': 'leave', 'g': id});
         }
       }
+      _mirror(id, {'t': 'leave', 'g': id});
       db.execute('UPDATE groups SET active = 0 WHERE id = ?', [id]);
       db.execute('DELETE FROM chats WHERE id = ?', [id]);
     });
@@ -861,24 +931,20 @@ class Engine {
     if (kind == 'text') {
       db.execute("UPDATE chats SET draft = '' WHERE id = ?", [chat]);
     }
+    final payload = {
+      't': 'msg',
+      if (isGroup) 'g': chat,
+      'body': body,
+      're': ?replyTo,
+      'at': at,
+      if (timer > 0) 'timer': timer,
+      'media': ?media,
+    };
     for (final c in _recipients(chat)) {
       db.execute('INSERT INTO receipts VALUES(?,?,0)', [id, c]);
-      _queue(
-        c,
-        {
-          't': 'msg',
-          if (isGroup) 'g': chat,
-          'body': body,
-          're': ?replyTo,
-          'at': at,
-          if (timer > 0) 'timer': timer,
-          'media': ?media,
-        },
-        pid: id,
-        msg: id,
-        held: media != null,
-      );
+      _send(c, payload, pid: id, msg: id, held: media != null);
     }
+    _mirror(chat, payload, pid: id, msg: id, held: media != null);
   }
 
   /// Pass null to take a reaction back.
@@ -887,14 +953,16 @@ class Engine {
       final m = message(messageId);
       if (m == null || !m.isLive) return;
       _setReaction(messageId, me, emoji);
+      final p = {
+        't': 'react',
+        if (group(m.chat) != null) 'g': m.chat,
+        'm': messageId,
+        'e': ?emoji,
+      };
       for (final c in _recipients(m.chat)) {
-        _queue(c, {
-          't': 'react',
-          if (group(m.chat) != null) 'g': m.chat,
-          'm': messageId,
-          'e': ?emoji,
-        });
+        _send(c, p);
       }
+      _mirror(m.chat, p);
     });
     _pumpSoon();
   }
@@ -918,13 +986,15 @@ class Engine {
       final m = message(messageId);
       if (m == null || m.sender != me || !m.isLive) return;
       _markDeleted(messageId);
+      final p = {
+        't': 'del',
+        if (group(m.chat) != null) 'g': m.chat,
+        'm': messageId,
+      };
       for (final c in _recipients(m.chat)) {
-        _queue(c, {
-          't': 'del',
-          if (group(m.chat) != null) 'g': m.chat,
-          'm': messageId,
-        });
+        _send(c, p);
       }
+      _mirror(m.chat, p);
     });
     _pumpSoon();
   }
@@ -950,9 +1020,11 @@ class Engine {
         throw StateError('only the admin can change this');
       }
       _applyTimer(chat, seconds, me);
+      final p = {'t': 'timer', if (g != null) 'g': chat, 's': seconds};
       for (final c in _recipients(chat)) {
-        _queue(c, {'t': 'timer', if (g != null) 'g': chat, 's': seconds});
+        _send(c, p);
       }
+      _mirror(chat, p);
     });
     _pumpSoon();
   }
@@ -1004,13 +1076,12 @@ class Engine {
         'WHERE chat = ? AND unread = 1',
         [now, chat],
       );
-      if (sendsReadReceipts) {
-        for (final e in bySender.entries) {
-          for (var i = 0; i < e.value.length; i += 200) {
-            _queue(e.key, {
-              't': 'read',
-              'ids': e.value.sublist(i, min(i + 200, e.value.length)),
-            }, ack: false);
+      for (final e in bySender.entries) {
+        for (var i = 0; i < e.value.length; i += 200) {
+          final ids = e.value.sublist(i, min(i + 200, e.value.length));
+          _send(me, {'t': 'seen', 'ids': ids});
+          if (sendsReadReceipts) {
+            _send(e.key, {'t': 'read', 'ids': ids}, ack: false);
           }
         }
       }
@@ -1027,34 +1098,43 @@ class Engine {
     final last = int.parse(db.get('swept') ?? '0');
     if (!due && now - last < 3600000) return;
     unawaited(
-      _tx(() {
-        db.execute(
-          'DELETE FROM outbox WHERE msg IN (SELECT id FROM messages WHERE expires <= ?)',
-          [now],
-        );
-        db.execute('DELETE FROM messages WHERE expires <= ?', [now]);
-        if (now - last < 3600000) return;
-        db.put('swept', '$now');
-        for (final r in db.select(
-          'SELECT * FROM mailboxes WHERE contact IS NULL AND expires <= ?',
-          [now],
-        )) {
-          _burnPreKeys(r);
-        }
-        db.execute(
-          'DELETE FROM mailboxes WHERE contact IS NULL AND expires <= ?',
-          [now],
-        );
-        _retireEpochs(now);
-        final cutoff = now - const Duration(days: 30).inMilliseconds;
-        db.execute('DELETE FROM seen WHERE at < ?', [cutoff]);
-        db.execute('DELETE FROM held WHERE at < ?', [cutoff]);
-        db.execute('DELETE FROM outbox WHERE created < ?', [cutoff]);
-        db.execute(
-          "DELETE FROM kv WHERE k LIKE 'old:%' AND CAST(v AS INTEGER) < ?",
-          [now],
-        );
-      }).catchError((_) {}),
+      _tx<bool>(() {
+            db.execute(
+              'DELETE FROM outbox WHERE msg IN (SELECT id FROM messages WHERE expires <= ?)',
+              [now],
+            );
+            db.execute('DELETE FROM messages WHERE expires <= ?', [now]);
+            if (now - last < 3600000) return false;
+            db.put('swept', '$now');
+            for (final r in db.select(
+              'SELECT * FROM mailboxes WHERE contact IS NULL AND expires <= ?',
+              [now],
+            )) {
+              _burnPreKeys(r);
+            }
+            db.execute(
+              'DELETE FROM mailboxes WHERE contact IS NULL AND expires <= ?',
+              [now],
+            );
+            _retireEpochs(now);
+            final cutoff = now - const Duration(days: 30).inMilliseconds;
+            db.execute('DELETE FROM seen WHERE at < ?', [cutoff]);
+            db.execute('DELETE FROM held WHERE at < ?', [cutoff]);
+            db.execute('DELETE FROM outbox WHERE created < ?', [cutoff]);
+            db.execute(
+              "DELETE FROM kv WHERE k LIKE 'old:%' AND CAST(v AS INTEGER) < ?",
+              [now],
+            );
+            db.execute(
+              "DELETE FROM contacts WHERE owner = '-' "
+              'AND id NOT IN (SELECT contact FROM outbox)',
+            );
+            return _meet();
+          })
+          .then((changed) {
+            if (changed) _listen();
+          })
+          .catchError((_) {}),
     );
   }
 
@@ -1069,16 +1149,21 @@ class Engine {
   /// ahead of messages, and what the same call still had waiting is dropped.
   Future<void> sendCall(CallSignal s) async {
     await _tx(() {
+      final to = s.device == null ? devicesOf(s.contact) : [s.device!];
       if (s.step == CallStep.end) {
-        db.execute(
-          'DELETE FROM outbox WHERE contact = ? AND sealed IS NULL '
-          "AND CASE WHEN closed = 1 THEN 0 ELSE json_extract(payload, '\$.t') = 'call' "
-          "AND (json_extract(payload, '\$.call') = ? "
-          "OR json_extract(payload, '\$.g') = ?) END",
-          [s.contact, s.call, s.group],
-        );
+        for (final d in to) {
+          db.execute(
+            'DELETE FROM outbox WHERE contact = ? AND sealed IS NULL '
+            "AND CASE WHEN closed = 1 THEN 0 ELSE json_extract(payload, '\$.t') = 'call' "
+            "AND (json_extract(payload, '\$.call') = ? "
+            "OR json_extract(payload, '\$.g') = ?) END",
+            [d, s.call, s.group],
+          );
+        }
       }
-      _queue(s.contact, {'t': 'call', ...s.toJson()}, ack: false, first: true);
+      for (final d in to) {
+        _queue(d, {'t': 'call', ...s.toJson()}, ack: false, first: true);
+      }
     });
     _pumpSoon();
   }
@@ -1097,20 +1182,30 @@ class Engine {
   }
 
   /// Writes a line about a call into the chat. A missed one counts as unread.
-  /// [missedFrom] is who called.
-  Future<void> logCall(String chat, String text, {String? missedFrom}) =>
+  /// [missedFrom] is who called. A missed [call] has the same line on every
+  /// device of this user, so that it can be seen on any of them.
+  Future<void> logCall(
+    String chat,
+    String text, {
+    String? missedFrom,
+    String? call,
+  }) =>
       _tx(() {
-        final id = _logCall(chat, text, missedFrom);
+        final id = _logCall(chat, text, missedFrom, call);
         return id == null ? null : message(id);
       }).then((m) {
         if (missedFrom != null && m != null && !_closed) _incoming.add(m);
       });
 
-  String? _logCall(String chat, String text, String? missedFrom) {
+  String? _logCall(String chat, String text, String? missedFrom, String? call) {
     final missed = missedFrom != null;
     final timer = this.chat(chat)?.timer;
     if (timer == null) return null;
-    final id = _newId();
+    final id = missed && call != null ? call : _newId();
+    final seen = db.select('SELECT 1 FROM seen WHERE id = ?', [
+      'seen:$id',
+    ]).isNotEmpty;
+    if (message(id) != null) return null;
     db.execute(
       'INSERT INTO messages(id, chat, sender, kind, body, at, status, unread, timer, expires) '
       "VALUES(?,?,?,'note',?,?,3,?,?,?)",
@@ -1120,13 +1215,13 @@ class Engine {
         missedFrom ?? '',
         safe.sealText('body $id', text),
         _now,
-        missed ? 1 : 0,
+        missed && !seen ? 1 : 0,
         timer,
         // A missed call starts disappearing once it has been seen.
-        timer > 0 && !missed ? _now + timer * 1000 : null,
+        timer > 0 && (!missed || seen) ? _now + timer * 1000 : null,
       ],
     );
-    return id;
+    return seen ? null : id;
   }
 
   void _note(String chat, String text) {
@@ -1172,20 +1267,24 @@ class Engine {
     if (this.contact(contact) == null) {
       // A placeholder row lets messages wait for the introduction.
       db.execute(
-        "INSERT INTO contacts(id, name, relays, hidden) VALUES(?,?,'[]',1)",
-        [contact, _groupName(contact)],
+        "INSERT INTO contacts(id, name, relays, hidden, owner) VALUES(?,?,'[]',1,?)",
+        [contact, _groupName(contact), contact],
       );
     }
     final own = pid ?? _newId();
     final type = payload['t'] as String;
     final text = jsonEncode(payload);
+    final inner = payload['p'];
+    final private =
+        isPrivate(type) ||
+        type == 'fwd' && isPrivate((inner as Json)['t'] as String);
     db.execute(
       'INSERT INTO outbox(contact, pid, payload, closed, msg, ack, early, due, created) VALUES(?,?,?,?,?,?,?,?,?)',
       [
         contact,
         own,
-        isPrivate(type) ? safe.sealText('out $contact $own', text) : text,
-        isPrivate(type) ? 1 : 0,
+        private ? safe.sealText('out $contact $own', text) : text,
+        private ? 1 : 0,
         msg,
         ack ? 1 : 0,
         _earlyTypes.contains(type) ? 1 : 0,
@@ -1280,10 +1379,11 @@ class Engine {
     ).firstOrNull;
     if (c == null || c['send_box'] == null || row == null) return null;
     if (row['msg'] != null &&
-        db.select('SELECT 1 FROM messages WHERE id = ? AND chat = ?', [
-          row['msg'],
-          id,
-        ]).isNotEmpty) {
+        (c['owner'] == me ||
+            db.select('SELECT 1 FROM messages WHERE id = ? AND chat = ?', [
+              row['msg'],
+              c['owner'],
+            ]).isNotEmpty)) {
       links.reach(id);
     }
     // Setting up the connection must not wait for itself.
@@ -1295,18 +1395,7 @@ class Engine {
           : safe.openText('out $id ${row['pid']}', row['payload']);
       // Locked just now.
       if (text == null) return null;
-      final payload = jsonDecode(text) as Json;
-      payload['i'] = row['pid'];
-      final m = await SessionCipher.fromStore(
-        _signal,
-        SqlSignalStore.address(id),
-      ).encrypt(utf8.encode(jsonEncode(payload)));
-      sealed = jsonEncode({'s': _now, ..._addLayer(id, m)});
-      // A retry must reuse this ciphertext instead of stepping the ratchet.
-      db.execute('UPDATE outbox SET sealed = ? WHERE id = ?', [
-        sealed,
-        row['id'],
-      ]);
+      sealed = await _sealRow(id, row['id'] as int, row['pid'] as String, text);
     }
     return (
       row['id'] as int,
@@ -1314,6 +1403,18 @@ class Engine {
       c['send_box'] as String,
       (jsonDecode(c['relays'] as String) as List).cast<String>(),
     );
+  }
+
+  Future<String> _sealRow(String to, int rowId, String pid, String text) async {
+    final payload = {...jsonDecode(text) as Json, 'i': pid};
+    final m = await SessionCipher.fromStore(
+      _signal,
+      SqlSignalStore.address(to),
+    ).encrypt(utf8.encode(jsonEncode(payload)));
+    final sealed = jsonEncode({'s': _now, ..._addLayer(to, m)});
+    // A retry must reuse this ciphertext instead of stepping the ratchet.
+    db.execute('UPDATE outbox SET sealed = ? WHERE id = ?', [sealed, rowId]);
+    return sealed;
   }
 
   void _afterPublish(int rowId, bool ok) {
@@ -1334,7 +1435,7 @@ class Engine {
     if (row['msg'] != null) {
       _raiseReceipt(
         row['msg'] as String,
-        row['contact'] as String,
+        _ownerOf(row['contact'] as String),
         Delivery.sent,
       );
     }
@@ -1387,7 +1488,8 @@ class Engine {
 
   /// Whether messages to this contact have both layers. Nothing the user writes
   /// is sent before that.
-  bool isQuantumSafe(String contact) => _epoch(contact) != null;
+  bool isQuantumSafe(String contact) =>
+      [contact, ...devicesOf(contact)].any((d) => _epoch(d) != null);
 
   Row? _epoch(String contact) => db.select(
     'SELECT * FROM epochs WHERE contact = ? ORDER BY n DESC LIMIT 1',
@@ -1455,7 +1557,7 @@ class Engine {
           shared: shared,
           base: baseKey,
           asker: contact,
-          answerer: me,
+          answerer: self,
           pub: pub,
           ct: ct,
         ),
@@ -1492,7 +1594,7 @@ class Engine {
         'base': e['base'],
       },
       'c': base64.encode(
-        Quantum.seal(e['key'] as Uint8List, _context(id, me, contact), [
+        Quantum.seal(e['key'] as Uint8List, _context(id, self, contact), [
           m.getType(),
           ...m.serialize(),
         ]),
@@ -1520,7 +1622,7 @@ class Engine {
       key = Quantum.epochKey(
         shared: Quantum.decapsulate(ask['priv'] as Uint8List, ct),
         base: base == '' ? null : _epochKey(contact, base as String),
-        asker: me,
+        asker: self,
         answerer: contact,
         pub: ask['pub'] as Uint8List,
         ct: ct,
@@ -1533,7 +1635,7 @@ class Engine {
     }
     final plain = Quantum.open(
       key,
-      _context(id, contact, me),
+      _context(id, contact, self),
       base64.decode(env['c'] as String),
     );
     // They have the key, so the encapsulation need not be repeated.
@@ -1684,7 +1786,7 @@ class Engine {
     final parts = <int, Uint8List>{};
     var asked = 0;
     final from = m['sender'] as String;
-    final near = await links.fetch(from, msg, 0);
+    final near = await links.fetchFrom(from, msg, 0);
     if (near != null) {
       parts.addAll(await _openAway(near, box.priv, sym, hashes));
     }
@@ -1828,6 +1930,7 @@ class Engine {
         await _tx(() => _markSeen(id));
       }
       if (_closed) return;
+      if (db.get('unlinked') != null) return onUnlinked?.call();
       if (mailChanged) _listen();
       fresh.forEach(_incoming.add);
       _heardCalls.forEach(_calls.add);
@@ -1879,7 +1982,7 @@ class Engine {
       final m = PreKeySignalMessage(body);
       final sender = SqlSignalStore.idOf(m.getIdentityKey());
       final allowed = from ?? box['expected'] as String?;
-      if (sender == me || (allowed != null && sender != allowed)) {
+      if (sender == self || (allowed != null && sender != allowed)) {
         throw const FormatException('wrong sender for this mailbox');
       }
       // Checked here because the library reports a missing prekey through an
@@ -1900,20 +2003,30 @@ class Engine {
       plain = await _cipher(sender).decrypt(m);
       if (from == null) {
         final hidden = box['expected'] != null;
-        db.execute(
-          'INSERT OR IGNORE INTO contacts(id, name, relays, hidden) VALUES(?,?,?,?)',
-          [sender, 'Unnamed', '[]', hidden ? 1 : 0],
-        );
+        var account = _ownerOf(sender);
+        final first = jsonDecode(utf8.decode(plain)) as Json;
+        if (first['t'] == 'hello' && first['list'] != null) {
+          final list = DeviceList.fromJson(first['list'] as Json);
+          if (!list.devices.containsKey(sender)) {
+            throw const FormatException('not their device');
+          }
+          account = list.account;
+          if (account != me) _addPeer(account, account, 'Unnamed');
+          _applyList(list);
+          if (!_isListed(account, sender)) {
+            throw const FormatException('no longer their device');
+          }
+        }
+        // Nobody joins this user's account through an invite.
+        if (account == me && !hidden) throw const FormatException('own invite');
+        _addPeer(sender, account, 'Unnamed');
         db.execute(
           'UPDATE mailboxes SET contact = ?, expires = NULL WHERE pub = ?',
           [sender, boxPub],
         );
         // The invite is spent. Without its keys the handshake cannot be redone.
         _burnPreKeys(box);
-        if (!hidden) {
-          db.execute('UPDATE contacts SET hidden = 0 WHERE id = ?', [sender]);
-          _ensureChat(sender);
-        }
+        if (!hidden) _unhide(account);
       }
       from = sender;
     } else {
@@ -1923,24 +2036,34 @@ class Engine {
     }
     final payload = jsonDecode(utf8.decode(plain)) as Json;
     final pid = payload['i'] as String;
+    final account = _ownerOf(from);
+    // A device that was removed only confirms that it heard so.
+    if (account == '-' && payload['t'] != 'ack') return false;
+    payload['d'] = from;
     if (payload['t'] != 'ack' && payload['t'] != 'read') {
       _queue(from, {
         't': 'ack',
         'ids': [pid],
       }, ack: false);
-      final key = '$from:$pid';
+      // The same on every way it can take here.
+      final key = '$account:$pid';
       if (db.select('SELECT 1 FROM seen WHERE id = ?', [key]).isNotEmpty) {
         return false;
       }
       _markSeen(key);
     }
-    return _apply(from, payload, fresh);
+    await _passOn(account, payload);
+    return _apply(account, payload, fresh);
   }
 
   SessionCipher _cipher(String id) =>
       SessionCipher.fromStore(_signal, SqlSignalStore.address(id));
 
+  /// [from] is the account. The device is in the field `d`, and only matters for
+  /// what concerns one connection.
   Future<bool> _apply(String from, Json p, List<Message> fresh) async {
+    final own = from == me;
+    final device = p['d'] as String? ?? from;
     final gid = p['g'] as String?;
     final type = p['t'] as String;
     if (gid != null && type != 'group') {
@@ -1962,7 +2085,8 @@ class Engine {
       }
       if (!known || !g.active) return false;
     }
-    final chat = gid ?? from;
+    final chat = gid ?? (own ? p['to'] as String? ?? '' : from);
+    if (own && _ownOnly.contains(type)) return _applyOwn(type, p, fresh);
     switch (type) {
       case 'hello':
         final box = p['box'] as String;
@@ -1970,28 +2094,47 @@ class Engine {
         if (!isKeyHex(box) || urls.isEmpty) {
           throw const FormatException('bad hello');
         }
-        final isNew =
-            db.select('SELECT send_box FROM contacts WHERE id = ?', [
-              from,
-            ]).first['send_box'] ==
-            null;
+        final isNew = db.select(
+          'SELECT 1 FROM contacts WHERE owner = ? AND send_box IS NOT NULL',
+          [from],
+        ).isEmpty;
         db.execute(
-          'UPDATE contacts SET name = ?, send_box = ?, relays = ? WHERE id = ?',
-          [cleanName(p['name'] as String), box, jsonEncode(urls), from],
+          'UPDATE contacts SET send_box = ?, relays = ? WHERE id = ?',
+          [box, jsonEncode(urls), device],
         );
-        if (isNew && this.chat(from) != null) {
+        if (!own) {
+          db.execute('UPDATE contacts SET name = ? WHERE id IN (?,?)', [
+            cleanName(p['name'] as String),
+            from,
+            device,
+          ]);
+        }
+        if (isNew && !own && this.chat(from) != null) {
           _note(from, '${nameOf(from)} accepted your invite');
         }
-        if (p['kem'] != null) _answer(from, p);
-        _sendPicture(from);
+        if (p['kem'] != null) _answer(device, p);
+        _sendPicture(device);
+        if (p['list'] != null) _applyTheirList(from, p);
+        if (_listOf(me)?.toJson() case final mine?) {
+          _queue(device, {'t': 'devices', 'list': mine});
+        }
+        if (isNew && !own && this.chat(from) != null) _shareContact(from);
+        await _meet();
         return true;
+      case 'devices':
+        _applyTheirList(from, p);
+        await _meet();
+        return true;
+      case 'carry':
+        return _applyCarry(from, p);
       case 'profile':
+        if (own) db.put('name', cleanName(p['name'] as String));
         db.execute('UPDATE contacts SET name = ? WHERE id = ?', [
           cleanName(p['name'] as String),
           from,
         ]);
       case 'ask':
-        _answer(from, p);
+        _answer(device, p);
       case 'picture':
         final version = p['v'] as int;
         final jpg = p['jpg'] == null ? null : base64.decode(p['jpg'] as String);
@@ -2008,22 +2151,30 @@ class Engine {
         if (urls.isNotEmpty) {
           db.execute('UPDATE contacts SET relays = ? WHERE id = ?', [
             jsonEncode(urls),
-            from,
+            device,
           ]);
         }
       case 'ack' || 'read':
         for (final id in (p['ids'] as List).cast<String>()) {
           if (type == 'ack') {
             db.execute('DELETE FROM outbox WHERE contact = ? AND pid = ?', [
-              from,
+              device,
               id,
             ]);
           }
+          if (own) continue;
+          final before = _statusOf(id);
           _raiseReceipt(
             id,
             from,
             type == 'ack' ? Delivery.delivered : Delivery.read,
           );
+          // Confirmations go to the device that sent it, so it tells the others.
+          if (type == 'ack' &&
+              before < Delivery.delivered.index &&
+              _statusOf(id) >= Delivery.delivered.index) {
+            _send(me, {'t': 'state', 'm': id}, ack: false);
+          }
         }
       case 'msg':
         final body = p['body'] as String;
@@ -2039,12 +2190,22 @@ class Engine {
           return false;
         }
         if (gid == null) {
-          db.execute('UPDATE contacts SET hidden = 0 WHERE id = ?', [from]);
-          _ensureChat(from);
+          if (chat.isEmpty || chat == me) {
+            throw const FormatException('bad chat');
+          }
+          if (own) _addPeer(chat, chat, _groupName(chat));
+          _unhide(chat);
         }
+        final at = min(p['at'] as int, _now), timer = _timer(p['timer'] ?? 0);
+        // Read on another device before it arrived here.
+        final seen =
+            own ||
+            db.select('SELECT 1 FROM seen WHERE id = ?', [
+              'seen:$id',
+            ]).isNotEmpty;
         db.execute(
-          'INSERT OR IGNORE INTO messages(id, chat, sender, kind, body, reply_to, at, unread, timer) '
-          'VALUES(?,?,?,?,?,?,?,1,?)',
+          'INSERT OR IGNORE INTO messages(id, chat, sender, kind, body, reply_to, at, timer, '
+          'unread, status, expires) VALUES(?,?,?,?,?,?,?,?,?,?,?)',
           [
             id,
             chat,
@@ -2052,38 +2213,53 @@ class Engine {
             media == null ? 'text' : 'media',
             safe.sealText('body $id', body),
             p['re'] as String?,
-            min(p['at'] as int, _now),
-            _timer(p['timer'] ?? 0),
+            at,
+            timer,
+            seen ? 0 : 1,
+            own ? Delivery.sent.index : 0,
+            seen && timer > 0 ? (own ? at : _now) + timer * 1000 : null,
           ],
         );
         if (db.updatedRows == 0) return false;
+        if (own) {
+          for (final c in gid == null ? [chat] : group(gid)!.members.keys) {
+            if (c == me) continue;
+            db.execute('INSERT INTO receipts VALUES(?,?,?)', [
+              id,
+              c,
+              Delivery.sent.index,
+            ]);
+          }
+        }
         if (media != null) {
           _addIncomingMedia(id, media);
           _collectSoon();
         }
-        fresh.add(message(id)!);
+        if (!seen) fresh.add(message(id)!);
       case 'call':
         // Only people in the chat list can call, not strangers from a group.
         // In a group call, everyone in the group can.
         if (gid == null &&
-            (this.chat(from) == null ||
+            (own ||
+                this.chat(from) == null ||
                 db.select(
                   'SELECT 1 FROM contacts WHERE id = ? AND hidden = 0',
                   [from],
                 ).isEmpty)) {
           return false;
         }
-        final s = CallSignal.fromJson(from, p);
+        final s = CallSignal.fromJson(from, p, device: device);
         final late = _now - s.at > callLife.inMilliseconds;
         if (late && (s.step == CallStep.start || s.step == CallStep.offer)) {
           // Without its start, a late offer inside a group call means nothing.
-          if (gid != null && s.step == CallStep.offer) return false;
+          if (own || gid != null && s.step == CallStep.offer) return false;
           final id = _logCall(
             chat,
             gid == null
                 ? 'Missed voice call'
                 : 'Missed group call from ${nameOf(from, inGroup: group(gid))}',
             from,
+            s.call,
           );
           if (id != null) fresh.add(message(id)!);
         } else {
@@ -2095,7 +2271,7 @@ class Engine {
           throw const FormatException('bad link');
         }
         if (gid == null && _now - (p['at'] as int) < callLife.inMilliseconds) {
-          _heardLinks.add((from, p));
+          _heardLinks.add((device, p));
         }
       case 'react':
         final emoji = p['e'] as String?;
@@ -2118,6 +2294,9 @@ class Engine {
         }
       case 'group':
         return _applyGroup(from, p, fresh);
+      case 'leave' when own:
+        db.execute('UPDATE groups SET active = 0 WHERE id = ?', [gid]);
+        db.execute('DELETE FROM chats WHERE id = ?', [gid]);
       case 'leave':
         await _applyLeave(gid!, from);
       case 'intro':
@@ -2136,16 +2315,35 @@ class Engine {
         final g = group(gid!)!;
         final invite = Invite.parse(p['invite'] as String);
         if (g.admin == from &&
-            invite.id == p['from'] &&
-            invite.id != me &&
+            invite.account == p['from'] &&
+            invite.account != me &&
             !invite.isExpired &&
-            g.members.containsKey(invite.id)) {
+            g.members.containsKey(invite.account)) {
           await _acceptInvite(invite, hidden: true);
           return true;
         }
     }
     return false;
   }
+
+  /// These only mean something between devices of the same user.
+  static const _ownOnly = {
+    'fwd', 'contact', 'forget', 'verified', 'prefs', 'names', 'seen', //
+    'state', 'bye',
+  };
+
+  void _applyTheirList(String from, Json p) {
+    final list = DeviceList.fromJson(p['list'] as Json);
+    if (list.account != from) throw const FormatException('wrong list');
+    _applyList(list);
+  }
+
+  int _statusOf(String msg) =>
+      db.select('SELECT status FROM messages WHERE id = ?', [
+            msg,
+          ]).firstOrNull?['status']
+          as int? ??
+      9;
 
   static int _timer(Object? v) => (v as int).clamp(0, 4 * 604800);
 
@@ -2199,14 +2397,17 @@ class Engine {
       gid,
     ]);
     if (isNew || before == null) {
-      _note(gid, '${nameOf(from)} added you');
+      _note(
+        gid,
+        from == me ? 'You created this group' : '${nameOf(from)} added you',
+      );
     } else {
       _noteGroupChange(before, group(gid)!);
     }
     var changed = false;
     for (final m in members.keys) {
       // One side of each pair starts the introduction.
-      if (m == me || me.compareTo(m) >= 0) continue;
+      if (m == me || self.compareTo(m) >= 0) continue;
       final has = db.select(
         'SELECT 1 FROM contacts WHERE id = ? AND send_box IS NOT NULL '
         'UNION SELECT 1 FROM mailboxes WHERE expected = ?',
@@ -2217,7 +2418,12 @@ class Engine {
         expected: m,
         life: const Duration(days: 30),
       );
-      _queue(from, {'t': 'intro', 'g': gid, 'to': m, 'invite': code});
+      _queue(p['d'] as String? ?? from, {
+        't': 'intro',
+        'g': gid,
+        'to': m,
+        'invite': code,
+      });
       changed = true;
     }
     return await _replay(gid, fresh) || changed;

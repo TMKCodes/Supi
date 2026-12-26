@@ -12,10 +12,17 @@ import 'settings.dart';
 import 'theme.dart';
 
 class HomePage extends StatelessWidget {
-  const HomePage({super.key, this.notifier, this.onLeave, this.onErase});
+  const HomePage({
+    super.key,
+    this.notifier,
+    this.onLeave,
+    this.onLink,
+    this.onErase,
+  });
 
   final Notifier? notifier;
   final void Function(String? passphrase)? onLeave;
+  final void Function(String? passphrase)? onLink;
   final VoidCallback? onErase;
 
   @override
@@ -45,6 +52,7 @@ class HomePage extends StatelessWidget {
                 SettingsPage(
                   notifier: notifier,
                   onLeave: onLeave,
+                  onLink: onLink,
                   onErase: onErase,
                 ),
               ),

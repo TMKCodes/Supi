@@ -55,6 +55,9 @@ class Session extends ChangeNotifier {
   Engine? engine;
   Object? failure;
 
+  /// Something to say on the welcome page.
+  String? notice;
+
   /// An account on its way to or from another device.
   Mover? move;
 
@@ -96,6 +99,11 @@ class Session extends ChangeNotifier {
   void _run(Engine e) {
     engine = e;
     if (directly) e.links.openWire = WebRtcWire.open;
+    e.onUnlinked = () {
+      notice =
+          'This $device was removed from your account on your main device.';
+      unawaited(erase(tell: false));
+    };
     e.start();
     lock.attach(e);
     notifier.attach(e);
@@ -120,10 +128,21 @@ class Session extends ChangeNotifier {
   }
 
   /// Removes the account from this device.
+  ///
+  /// With [tell], the user's main device hears of it first, if it can.
   Future<void> erase({
+    bool tell = true,
     @visibleForTesting Future<void> Function() wipe = eraseEverything,
     @visibleForTesting Future<Database> Function() open = openDatabase,
   }) async {
+    if (tell) {
+      notice = null;
+      try {
+        await engine?.sayGoodbye();
+      } catch (_) {
+        // Closed or full. The main device can still remove this one.
+      }
+    }
     await stop();
     try {
       await notifier.forget();
@@ -145,6 +164,10 @@ class Session extends ChangeNotifier {
   /// With the passphrase, if there is one.
   void leave(String? passphrase) =>
       _move(Mover.leaving(LeavingApp(this, passphrase), engine!.relays, _wire));
+
+  /// Another device joins the account.
+  void link(String? passphrase) =>
+      _move(Mover.linking(LendingApp(this, passphrase), engine!.relays, _wire));
 
   void arrive() => _move(
     Mover.arriving(
@@ -305,13 +328,18 @@ class _RootState extends State<Root> with WidgetsBindingObserver {
     } else if (session.movedAway) {
       page = MovedAwayPage(onErase: session.erase, onStay: session.stay);
     } else if (session.engine == null) {
-      page = WelcomePage(onCreate: session.create, onArrive: session.arrive);
+      page = WelcomePage(
+        onCreate: session.create,
+        onArrive: session.arrive,
+        notice: session.notice,
+      );
     } else if (lock.locked) {
       page = UnlockPage(onErase: session.erase);
     } else {
       page = HomePage(
         notifier: notifier,
         onLeave: session.leave,
+        onLink: session.link,
         onErase: session.erase,
       );
     }

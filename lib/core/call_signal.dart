@@ -45,9 +45,14 @@ class CallSignal {
     this.group,
     this.video = false,
     this.forward,
+    this.device,
   });
 
+  /// The account.
   final String contact;
+
+  /// Which of its devices. Null sends it to all of them.
+  final String? device;
 
   /// Random identifier of the call between two phones. With [CallStep.start],
   /// [CallStep.join], [CallStep.here] and a group's [CallStep.end], it instead
@@ -61,7 +66,7 @@ class CallSignal {
   /// Encrypts the sound that the sender of this signal will send.
   final Uint8List? key;
 
-  /// `busy` or `declined`, with [CallStep.end].
+  /// `busy`, `declined`, or `taken` by another device, with [CallStep.end].
   final String? why;
 
   /// When an offer was made, in milliseconds.
@@ -105,7 +110,11 @@ class CallSignal {
   };
 
   /// Throws when a field that [step] needs is missing or not plausible.
-  factory CallSignal.fromJson(String contact, Map<String, dynamic> j) {
+  factory CallSignal.fromJson(
+    String contact,
+    Map<String, dynamic> j, {
+    String? device,
+  }) {
     final call = j['call'] as String;
     final step = CallStep.values.byName(j['step'] as String);
     final sdp = j['sdp'] as String?;
@@ -124,6 +133,7 @@ class CallSignal {
       contact,
       call,
       step,
+      device: device,
       sdp: sdp,
       key: key,
       why: j['why'] as String?,

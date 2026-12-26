@@ -33,7 +33,7 @@ Database openEncrypted(String path, Uint8List key) {
 }
 
 /// What [_migrate] arrives at.
-const schemaVersion = 7;
+const schemaVersion = 8;
 
 void _migrate(Database db) {
   if (db.userVersion > schemaVersion) {
@@ -46,7 +46,22 @@ void _migrate(Database db) {
   if (db.userVersion < 5) _addSafe(db);
   if (db.userVersion < 6) _addLarge(db);
   if (db.userVersion < 7) _addDirect(db);
+  if (db.userVersion < 8) _addDevices(db);
 }
+
+void _addDevices(Database db) => db.execute('''
+    BEGIN;
+    -- A row in contacts is one device. Its owner is the account, which goes by
+    -- the identity of its main device. A removed one of our own has the owner '-'.
+    ALTER TABLE contacts ADD COLUMN owner TEXT NOT NULL DEFAULT '';
+    UPDATE contacts SET owner = id;
+    CREATE INDEX contacts_owner ON contacts(owner);
+    -- The signed lists of accounts with more than one device.
+    CREATE TABLE lists(
+      account TEXT PRIMARY KEY, rev INTEGER NOT NULL, list TEXT NOT NULL);
+    PRAGMA user_version = 8;
+    COMMIT;
+  ''');
 
 void _addDirect(Database db) => db.execute('''
     BEGIN;

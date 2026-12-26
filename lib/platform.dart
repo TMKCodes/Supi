@@ -21,6 +21,15 @@ final onLinux = onDesktop && Platform.isLinux;
 /// What the user calls the thing Supi runs on.
 String get device => onDesktop ? 'computer' : 'phone';
 
+/// What the user's other devices call this one.
+String get deviceName => switch (Platform.operatingSystem) {
+  'android' => 'Android phone',
+  'ios' => 'iPhone',
+  'windows' => 'Windows computer',
+  'macos' => 'Mac',
+  _ => 'Linux computer',
+};
+
 const _storage = FlutterSecureStorage(
   iOptions: IOSOptions(
     accessibility: KeychainAccessibility.first_unlock_this_device,

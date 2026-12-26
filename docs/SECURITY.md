@@ -220,10 +220,44 @@ What it cannot do:
 - **A forgotten passphrase cannot be reset.** The only way on is to erase
   everything and start again.
 
+## Linked devices
+
+An account can be on up to three devices. They share no keys: each has its own
+identity key, sessions and addresses, and a message is encrypted separately for every
+device that gets it. There is no server that keeps them in step.
+
+- The device that started the account is the main one, and its identity key is the
+  account's. It signs a numbered list of the devices. Each linked device also signs
+  that it belongs to the account, so nobody can put a stranger's device on their list.
+- Contacts accept a device only if it is on that list, and never go back to a list with
+  a lower number. A new device needs no new safety number, because the main key vouches
+  for it. The chat says when somebody adds one.
+- **Your contacts can tell how many devices you have**, and which one a message came
+  from. Relays are not told, but see one more connection.
+- Linking works like moving, described below, with the same six digits. **Whoever talks
+  you into linking their device gets your chats and all that follow.** Look at "Linked
+  devices" in the settings if you suspect that.
+- The new device gets a copy of the database under a key of its own, without any key
+  that the main device receives or signs with. The app lock starts with the same
+  passphrase. After that, each device has its own.
+- A device that you remove gets no more messages, and your contacts delete its keys as
+  soon as they hear of it. It erases itself when it goes online. Somebody who keeps it
+  offline, or changes the app, keeps what was on it.
+- Only the main device can link and remove. If it is lost, the others go on, but **the
+  lost one cannot be taken off the account**, and whoever can open it reads along.
+  Start a new account in that case.
+- When a contact does not know a new device yet, the ones that already got the message
+  pass it on. If the main device is locked while the two still set up their keys, that
+  message waits readable in its database, which the passphrase does not protect, until
+  it is sent. This takes seconds, or longer if the other device is off.
+- Contacts with a version from before linked devices reach only the main device, which
+  passes on what they send. What you write to them on another device waits until they
+  update.
+
 ## Moving to another device
 
-An account is on one device at a time. Two that use the same keys would spoil the
-encryption of both, so moving hands it over and erases the old device.
+Two devices that use the same keys would spoil the encryption of both, so moving hands
+the keys over and erases the old device. Your other linked devices are not affected.
 
 - One device shows a code with a random secret and a public key, and the other one
   reads it. The two agree on a key that takes both, so somebody who only sees the
@@ -310,4 +344,5 @@ passphrase helps, since a locked Supi has forgotten the key to stored messages.
 - Deleted and disappearing messages depend on the other app cooperating.
 - A compromised phone exposes everything that is opened on it. Without a passphrase,
   anyone who can unlock the phone can read all messages. See "App lock".
-- Losing the phone loses the identity and all messages. Moving takes both devices.
+- Losing all of your devices loses the identity and all messages. Moving and linking
+  need both devices at hand.

@@ -22,6 +22,14 @@ class Device {
     });
   }
 
+  Device._empty(this.name, this.relays) {
+    addTearDown(() async {
+      if (!closed) await engine.close();
+      dir.deleteSync(recursive: true);
+    });
+    closed = true;
+  }
+
   final String name;
   final List<String> relays;
   final dir = Directory.systemTemp.createTempSync('burrow_test');
@@ -90,6 +98,9 @@ Future<void> befriend(Device a, Device b) async {
 /// Takes the database back to version 4, before what people wrote was sealed.
 void unseal(Database db) {
   db.execute('''
+    DROP TABLE lists;
+    DROP INDEX contacts_owner;
+    ALTER TABLE contacts DROP COLUMN owner;
     DROP TABLE direct;
     DROP TRIGGER media_gone;
     DROP TABLE pieces;
@@ -138,3 +149,39 @@ void unseal(Database db) {
   db.execute("DROP TABLE pens; DELETE FROM kv WHERE k LIKE 'safe.%'");
   db.execute('PRAGMA user_version = 4');
 }
+
+/// Another device for the account of [main], without the way it usually takes.
+Future<Device> linked(Device main, String name) async {
+  final n = Newcomer.make();
+  final d = Device._empty(name, main.relays);
+  final (id, key) = await main.engine.admitDevice(
+    n.application(main.engine.me, name),
+    thisName: 'Phone',
+    copy: File(d.path),
+    databaseKey: main.key,
+  );
+  d.key.setAll(0, key);
+  final db = openEncrypted(d.path, d.key);
+  n.moveIn(db);
+  db.close();
+  d.comeOnline();
+  await main.engine.confirmDevice(id);
+  return d;
+}
+
+/// Whether every device of [a] and every device of [b] has keys for each other.
+Future<void> met(List<Device> all) => until(
+  () => all.every(
+    (x) => all.every(
+      (y) =>
+          x == y ||
+          x.engine.db.select(
+            'SELECT 1 FROM contacts c JOIN epochs e ON e.contact = c.id '
+            'WHERE c.id = ? AND c.send_box IS NOT NULL',
+            [y.engine.self],
+          ).isNotEmpty,
+    ),
+  ),
+  reason: 'all devices meet',
+  limit: const Duration(seconds: 15),
+);

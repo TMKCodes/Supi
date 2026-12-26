@@ -36,7 +36,11 @@ enum CallStage {
 class Peer {
   Peer._(this.contact, this.id, {required this.offers, this.stay});
 
+  /// The account.
   final String contact;
+
+  /// The one of its devices that takes the call. Null until one has.
+  String? device;
 
   /// Identifies this connection to both phones.
   String id;
@@ -140,6 +144,9 @@ class Call {
   String? ending;
 
   CallSignal? _offer;
+
+  /// Devices of the other person that are in another call.
+  final _busy = <String>{};
   Timer? _limit;
   Future<void>? _ready;
   Future<void> Function()? _letGo;
@@ -277,7 +284,7 @@ class Calls extends ChangeNotifier {
     _to(c, CallStage.connecting);
     c._limit?.cancel();
     if (c.isGroup) return _join(c);
-    final p = _add(c, c.chat, c.id, offers: false);
+    final p = _add(c, c.chat, c.id, offers: false)..device = c._offer!.device;
     await _accept(c, p, c._offer!);
   }
 
@@ -422,6 +429,9 @@ class Calls extends ChangeNotifier {
     if (s.step == CallStep.offer) return _offered(s);
     final c = current;
     if (c == null || c.isOver || c.id != s.call || c.chat != s.contact) return;
+    // Another device of theirs, which has nothing to do with this any more.
+    final taker = c.peers[s.contact]?.device ?? c._offer?.device;
+    if (taker != null && taker != s.device) return;
     switch (s.step) {
       case CallStep.ringing:
         if (c.stage == CallStage.calling) _to(c, CallStage.ringing);
@@ -430,6 +440,21 @@ class Calls extends ChangeNotifier {
         notifyListeners();
         unawaited(_screen(c));
       case CallStep.end:
+        if (s.why == 'busy' && c.outgoing && taker == null) {
+          // Somebody may still answer on another one.
+          c._busy.add(s.device ?? s.contact);
+          if (!_engine!.devicesOf(c.chat).every(c._busy.contains)) return;
+        }
+        if (c.stage == CallStage.incoming && s.why != null) {
+          return _finish(
+            c,
+            s.why == 'taken'
+                ? 'Answered on another device'
+                : 'Declined on another device',
+            tell: false,
+          );
+        }
+        if (c.outgoing && taker == null) _tellOthers(c, s.device, s.why);
         final (String ending, String log) = switch (c.stage) {
           CallStage.incoming => ('Missed call', _missed(c.isVideo)),
           _ when s.why == 'busy' => (
@@ -446,6 +471,7 @@ class Calls extends ChangeNotifier {
           c,
           ending,
           log: log,
+          call: s.call,
           missedFrom: c.stage == CallStage.incoming ? c.chat : null,
           tell: false,
         );
@@ -463,7 +489,9 @@ class Calls extends ChangeNotifier {
         // Without a line, there was no offer that this could answer.
         if (!p.offers || p._answered || p._line == null) return;
         p._answered = true;
+        p.device = s.device;
         if (!c.isGroup) {
+          _tellOthers(c, s.device, 'taken');
           c._limit?.cancel();
           c.theirCamera = s.video;
           _to(c, CallStage.connecting);
@@ -490,6 +518,16 @@ class Calls extends ChangeNotifier {
     }
   }
 
+  /// Stops the other devices of the one who was called.
+  void _tellOthers(Call c, String? but, String? why) {
+    for (final d in _engine!.devicesOf(c.chat)) {
+      if (d == but || c._busy.contains(d)) continue;
+      _send(
+        CallSignal(c.chat, c.id, CallStep.end, why: why ?? 'taken', device: d),
+      );
+    }
+  }
+
   static String _missed(bool video) =>
       video ? 'Missed video call' : 'Missed voice call';
 
@@ -502,13 +540,22 @@ class Calls extends ChangeNotifier {
           c.outgoing &&
           (c.stage == CallStage.calling || c.stage == CallStage.ringing);
       if (!bothCalling) {
-        _log(s.contact, _missed(s.video), missedFrom: s.contact);
-        _send(CallSignal(s.contact, s.call, CallStep.end, why: 'busy'));
+        _log(s.contact, _missed(s.video), missedFrom: s.contact, call: s.call);
+        _send(
+          CallSignal(
+            s.contact,
+            s.call,
+            CallStep.end,
+            why: 'busy',
+            device: s.device,
+          ),
+        );
         return;
       }
       // Both called each other. Both phones pick the same one of the two calls.
       if (_engine!.me.compareTo(s.contact) < 0) return;
       _finish(c, '', tell: false, quiet: true);
+      _tellOthers(c, s.device, 'taken');
       // Someone who made a voice call did not ask to be seen.
       _begin(s.contact, s.call, outgoing: false, isVideo: s.video)
         .._offer = s
@@ -520,13 +567,14 @@ class Calls extends ChangeNotifier {
       .._offer = s
       ..theirCamera = s.video;
     _ring(next);
-    _send(CallSignal(s.contact, s.call, CallStep.ringing));
+    _send(CallSignal(s.contact, s.call, CallStep.ringing, device: s.device));
     _limit(next, Engine.callLife, () {
       _finish(
         next,
         'Missed call',
         log: _missed(next.isVideo),
         missedFrom: s.contact,
+        call: s.call,
         tell: false,
       );
     });
@@ -560,6 +608,7 @@ class Calls extends ChangeNotifier {
   void _heardInGroup(CallSignal s, String group) {
     final c = current;
     final inIt = c != null && c.chat == group && c._joined;
+    if (s.contact == _engine!.me) return _heardMyself(s, group);
     final there = _present.putIfAbsent(group, () => {});
     switch (s.step) {
       case CallStep.start || CallStep.join || CallStep.here:
@@ -600,6 +649,7 @@ class Calls extends ChangeNotifier {
           p = _add(c, s.contact, s.call, offers: false, stay: stay);
         }
         p.id = s.call;
+        p.device = s.device;
         unawaited(_accept(c, p, s));
       default:
         if (inIt) _heardPeer(c, s);
@@ -608,21 +658,50 @@ class Calls extends ChangeNotifier {
     notifyListeners();
   }
 
+  /// Another device of this user joined the group call.
+  void _heardMyself(CallSignal s, String group) {
+    final c = current;
+    if (c == null || c.isOver || c.chat != group) return;
+    if (s.step != CallStep.start && s.step != CallStep.join) return;
+    if (c.stage == CallStage.incoming) {
+      _finish(c, 'Answered on another device', tell: false);
+    } else {
+      _finish(c, 'The call goes on on your other device');
+    }
+  }
+
   /// Someone else is in the call that this phone is in.
   void _meet(Call c, CallSignal s) {
     final known = c.peers[s.contact];
     final same = known != null && known.stay == s.call;
     if (!same &&
         c._live.where((p) => p.contact != s.contact).length >= maxPeople - 1) {
-      _send(CallSignal(s.contact, c.id, CallStep.full, group: c.chat));
+      _send(
+        CallSignal(
+          s.contact,
+          c.id,
+          CallStep.full,
+          group: c.chat,
+          device: s.device,
+        ),
+      );
       return;
     }
     if (s.step != CallStep.here) {
-      _send(CallSignal(s.contact, c.id, CallStep.here, group: c.chat));
+      _send(
+        CallSignal(
+          s.contact,
+          c.id,
+          CallStep.here,
+          group: c.chat,
+          device: s.device,
+        ),
+      );
     }
     if (same) return;
     final offers = _engine!.me.compareTo(s.contact) < 0;
-    final p = _add(c, s.contact, _newId(), offers: offers, stay: s.call);
+    final p = _add(c, s.contact, _newId(), offers: offers, stay: s.call)
+      ..device = s.device;
     _watch(c, p);
     if (offers) unawaited(_propose(c, p));
   }
@@ -632,7 +711,12 @@ class Calls extends ChangeNotifier {
     final from = engine.nameOf(s.contact, inGroup: engine.group(group));
     if (busy) {
       if (current!.chat != group) {
-        _log(group, 'Missed group call from $from', missedFrom: s.contact);
+        _log(
+          group,
+          'Missed group call from $from',
+          missedFrom: s.contact,
+          call: s.call,
+        );
       }
       return;
     }
@@ -642,7 +726,7 @@ class Calls extends ChangeNotifier {
       outgoing: false,
       isGroup: true,
       caller: s.contact,
-    );
+    ).._offer = s;
     _ring(c);
     _limit(c, Engine.callLife, () => _missGroup(c));
   }
@@ -652,6 +736,7 @@ class Calls extends ChangeNotifier {
     'Missed call',
     log: 'Missed group call from ${callerName(c)}',
     missedFrom: c.caller,
+    call: c._offer?.call,
     tell: false,
   );
 
@@ -660,8 +745,8 @@ class Calls extends ChangeNotifier {
 
   void _tellAll(Call c, CallStep step) {
     final members = _engine!.group(c.chat)?.members.keys ?? const [];
+    // This user's other devices too, so that they stop ringing.
     for (final m in members) {
-      if (m == _engine!.me) continue;
       _send(
         CallSignal(
           m,
@@ -867,6 +952,7 @@ class Calls extends ChangeNotifier {
       turn: turn,
       forward: forward,
       video: c.showsMe,
+      device: p.device,
       group: c.isGroup ? c.chat : null,
       at: DateTime.now().millisecondsSinceEpoch,
     ),
@@ -972,11 +1058,12 @@ class Calls extends ChangeNotifier {
   void _send(CallSignal s) =>
       unawaited(_engine!.sendCall(s).catchError((Object _) {}));
 
-  void _log(String chat, String text, {String? missedFrom}) => unawaited(
-    _engine!
-        .logCall(chat, text, missedFrom: missedFrom)
-        .catchError((Object _) {}),
-  );
+  void _log(String chat, String text, {String? missedFrom, String? call}) =>
+      unawaited(
+        _engine!
+            .logCall(chat, text, missedFrom: missedFrom, call: call)
+            .catchError((Object _) {}),
+      );
 
   static String _summary(Call c) {
     if (!c._talk.isRunning) {
@@ -991,6 +1078,7 @@ class Calls extends ChangeNotifier {
     String ending, {
     String? log,
     String? missedFrom,
+    String? call,
     bool tell = true,
     bool quiet = false,
     String? why,
@@ -1000,11 +1088,21 @@ class Calls extends ChangeNotifier {
     c._talk.stop();
     c.stage = CallStage.over;
     c.ending = ending;
-    if (log != null) _log(c.chat, log, missedFrom: missedFrom);
+    if (log != null) {
+      _log(c.chat, log, missedFrom: missedFrom, call: call);
+    }
     if (tell && c.isGroup) {
       _tellAll(c, CallStep.end);
     } else if (tell) {
-      _send(CallSignal(c.chat, c.id, CallStep.end, why: why));
+      _send(
+        CallSignal(
+          c.chat,
+          c.id,
+          CallStep.end,
+          why: why,
+          device: c.peers[c.chat]?.device ?? c._offer?.device,
+        ),
+      );
     }
     unawaited(_native('ringStop'));
     for (final p in c.peers.values) {

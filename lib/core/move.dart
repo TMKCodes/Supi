@@ -29,9 +29,10 @@ class Cargo {
 
   /// Opens the database once and makes it fit this device. Throws when it is not
   /// a whole account.
-  Future<void> settle() async {
+  Future<void> settle({Newcomer? newcomer}) async {
     final db = openEncrypted(file.path, key);
     try {
+      newcomer?.moveIn(db);
       final ok = db.select('PRAGMA quick_check').first.values.first == 'ok';
       if (!ok || db.get('identity') == null || db.get('moved') != null) {
         throw const FormatException('not an account');
@@ -61,8 +62,26 @@ abstract class Leaving {
   Future<void> erase();
 }
 
+/// The app on the main device, when another one joins its account and nothing
+/// goes away.
+abstract class Lending {
+  String get account;
+
+  /// Puts the other device on the list and copies the account for it.
+  Future<Cargo> pack(Json application);
+
+  /// It runs there.
+  Future<void> confirm();
+
+  /// It does not, so the other device goes off the list again.
+  Future<void> takeBack();
+}
+
 /// The app on the new device.
 abstract class Arriving {
+  /// What the user's other devices call this one.
+  String get name;
+
   /// Where the database goes until everything is certain.
   Future<File> stage();
   Future<void> install(Cargo c);
@@ -100,13 +119,25 @@ class _Stop implements Exception {
 ///   new: got    has everything, checked it, uses nothing yet
 ///   old: go     has written down that it gave the account away
 ///   new: done   uses it, so that the old one can erase it
+///
+/// The same way links another device to the account. That one gets a copy without
+/// any of the old one's keys, and both go on.
 class Mover {
-  Mover.leaving(Leaving this._old, this.relays, this._openWire) : _new = null {
+  Mover.leaving(Leaving this._old, this.relays, this._openWire)
+    : _new = null,
+      _lend = null {
+    _begin();
+  }
+
+  Mover.linking(Lending this._lend, this.relays, this._openWire)
+    : _new = null,
+      _old = null {
     _begin();
   }
 
   Mover.arriving(Arriving this._new, this.relays, this._openWire)
-    : _old = null {
+    : _old = null,
+      _lend = null {
     _begin();
   }
 
@@ -118,11 +149,17 @@ class Mover {
   static Duration lastLimit = const Duration(minutes: 2);
 
   final Leaving? _old;
+  final Lending? _lend;
   final Arriving? _new;
   final List<String> relays;
   final Future<Wire> Function(Forward? forward) _openWire;
 
-  bool get leaves => _old != null;
+  /// Whether this device has the account already.
+  bool get leaves => _new == null;
+
+  /// Whether both devices keep the account. The new one learns it late.
+  bool get links => _lend != null || _newcomer != null;
+  Newcomer? _newcomer;
 
   MoveStage stage = MoveStage.code;
 
@@ -460,13 +497,22 @@ class Mover {
   Future<void> _run() async {
     _file = await _new?.stage();
     if (_over) return;
-    await _say('hi', {'leaves': leaves, 'schema': schemaVersion});
+    await _say('hi', {
+      'leaves': leaves,
+      'schema': schemaVersion,
+      'link': ?_lend?.account,
+    });
     final hi = await _hear('hi');
     if (hi['leaves'] == leaves) throw const _Stop(_cut);
     if (leaves && (hi['schema'] as int) < schemaVersion) {
       throw const _Stop('Update Supi on the new device first.');
     }
+    if (_new != null && hi['link'] != null) {
+      final n = _newcomer = Newcomer.make();
+      await _say('join', n.application(hi['link'] as String, _new.name));
+    }
     _to(MoveStage.compare);
+    if (_lend != null) return _lendOut();
     leaves ? await _leave() : await _arrive();
   }
 
@@ -477,7 +523,8 @@ class Mover {
     }
   }
 
-  Future<void> _leave() async {
+  /// False when it ended meanwhile.
+  Future<bool> _agreed() async {
     final same = await Future.any([
       _confirmed.future,
       _lost.future.then((_) => throw const _Stop(_cut)),
@@ -489,41 +536,28 @@ class Mover {
         'new code, and let nobody else see it.',
       );
     }
-    if (_over) return;
+    if (_over) return false;
     _to(MoveStage.sending);
-    final c = await (_packing = _old!.pack());
-    final size = await c.file.length();
-    await _say('start', {
-      'size': size,
-      'key': base64.encode(c.key),
-      'pass': ?c.passphrase,
-      if (c.safeKey != null) 'safe': base64.encode(c.safeKey!),
-    });
-    Digest? digest;
-    final hash = sha256.startChunkedConversion(
-      ChunkedConversionSink.withCallback((d) => digest = d.single),
-    );
-    final f = await c.file.open();
-    try {
-      for (var at = 0; at < size;) {
-        final b = await f.read(min(_piece, size - at));
-        if (_over) return;
-        if (b.isEmpty || _lost.isCompleted) throw const _Stop(_cut);
-        hash.add(b);
-        try {
-          await _wire!.send(jsonEncode(['D', base64.encode(b)]));
-        } catch (_) {
-          throw const _Stop(_cut);
-        }
-        at += b.length;
-        _share(at / size);
-      }
-    } finally {
-      await f.close();
-    }
-    hash.close();
-    await _say('end', {'sha': '$digest'});
-    _to(MoveStage.finishing);
+    return true;
+  }
+
+  Future<void> _lendOut() async {
+    if (!await _agreed()) return;
+    final application = await _hear('join');
+    final c = _lent = await (_packing = _lend!.pack(application));
+    if (!await _hand(c)) return;
+    await _hear('done', surely: true).timeout(lastLimit * 3);
+    if (_over) return;
+    _given = true;
+    await _lend.confirm();
+    _finish();
+  }
+
+  Cargo? _lent;
+
+  Future<void> _leave() async {
+    if (!await _agreed()) return;
+    if (!await _hand(await (_packing = _old!.pack()))) return;
     // The new device tests the database and may stretch a passphrase meanwhile.
     await _hear('got', surely: true).timeout(lastLimit * 3);
     if (_over) return;
@@ -540,6 +574,43 @@ class Mover {
     if (_over) return;
     await _old.erase();
     _finish();
+  }
+
+  /// Sends the database. False when it ended meanwhile.
+  Future<bool> _hand(Cargo c) async {
+    final size = await c.file.length();
+    await _say('start', {
+      'size': size,
+      'key': base64.encode(c.key),
+      'pass': ?c.passphrase,
+      if (c.safeKey != null) 'safe': base64.encode(c.safeKey!),
+    });
+    Digest? digest;
+    final hash = sha256.startChunkedConversion(
+      ChunkedConversionSink.withCallback((d) => digest = d.single),
+    );
+    final f = await c.file.open();
+    try {
+      for (var at = 0; at < size;) {
+        final b = await f.read(min(_piece, size - at));
+        if (_over) return false;
+        if (b.isEmpty || _lost.isCompleted) throw const _Stop(_cut);
+        hash.add(b);
+        try {
+          await _wire!.send(jsonEncode(['D', base64.encode(b)]));
+        } catch (_) {
+          throw const _Stop(_cut);
+        }
+        at += b.length;
+        _share(at / size);
+      }
+    } finally {
+      await f.close();
+    }
+    hash.close();
+    await _say('end', {'sha': '$digest'});
+    _to(MoveStage.finishing);
+    return true;
   }
 
   Future<void> _arrive() async {
@@ -562,13 +633,15 @@ class Mover {
           : base64.decode(start['safe'] as String),
     );
     try {
-      await cargo.settle();
+      await cargo.settle(newcomer: _newcomer);
     } catch (_) {
       throw const _Stop(
         'What arrived could not be opened. Nothing was changed.',
       );
     }
     if (_over) return;
+    // The old device keeps the account, so there is nothing to wait for.
+    if (links) return _install();
     _ready = true;
     await _say('got', {}, surely: true);
     await _wait('go');
@@ -628,10 +701,14 @@ class Mover {
   void _fail(Object e, [StackTrace? _]) {
     if (_over) return;
     // It gave the account away already, and only the user can take that back.
-    if (_given) return _to(MoveStage.unsure);
+    if (_given && !links) return _to(MoveStage.unsure);
     // Otherwise the new device might take over what stays here.
-    if (_packing != null) unawaited(_say('no', {}, surely: true));
+    if (_packing != null || _newcomer != null && _wire != null) {
+      unawaited(_say('no', {}, surely: true));
+    }
     problem = switch (e) {
+      _ when _installing && links =>
+        'The account could not be stored here. Try again.',
       _ when _installing =>
         'The account could not be stored here. On the other device, choose to '
             'keep using it there.',
@@ -646,6 +723,7 @@ class Mover {
   /// Ends it. Until the new device has everything, this changes nothing.
   Future<void> cancel() async {
     if (_over || _installing) return;
+    if (_given && links) return;
     if (_given) {
       // From here on only the user decides. An answer that comes late must not
       // erase what they chose to keep.
@@ -673,9 +751,9 @@ class Mover {
     });
     if (_packing != null && !_given) {
       await _packing!.then((_) {}, onError: (_) {});
-      await _old!.resume();
+      await (_lend?.takeBack() ?? _old!.resume());
     }
-    final c = _file;
+    final c = _lent?.file ?? _file;
     if (c != null && c.existsSync()) {
       try {
         c.deleteSync();

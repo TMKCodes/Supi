@@ -6,10 +6,18 @@ import 'common.dart';
 import 'theme.dart';
 
 class WelcomePage extends StatefulWidget {
-  const WelcomePage({super.key, required this.onCreate, this.onArrive});
+  const WelcomePage({
+    super.key,
+    required this.onCreate,
+    this.onArrive,
+    this.notice,
+  });
 
   final void Function(String name) onCreate;
   final VoidCallback? onArrive;
+
+  /// Why there is no account here any more.
+  final String? notice;
 
   @override
   State<WelcomePage> createState() => _WelcomePageState();
@@ -59,9 +67,13 @@ class _WelcomePageState extends State<WelcomePage> {
                         style: context.type.displaySmall,
                       ),
                       const SizedBox(height: 14),
+                      if (widget.notice case final n?) ...[
+                        Text(n, style: context.type.titleMedium),
+                        const SizedBox(height: 14),
+                      ],
                       Text(
                         'No phone number, email or account. Your keys are made '
-                        'on this $device, and only you can move them.',
+                        'on this $device, and only you decide where they go.',
                         style: context.type.bodyLarge,
                       ),
                     ],
@@ -92,7 +104,7 @@ class _WelcomePageState extends State<WelcomePage> {
                       const SizedBox(height: 8),
                       TextButton(
                         onPressed: widget.onArrive,
-                        child: const Text('Move from another device'),
+                        child: const Text('I have Supi on another device'),
                       ),
                     ],
                   ],

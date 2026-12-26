@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:qr_flutter/qr_flutter.dart';
 
+import '../core/engine.dart';
 import '../core/move.dart';
 import '../lock.dart';
 import '../platform.dart';
@@ -10,11 +11,14 @@ import 'lock.dart';
 import 'scanner.dart';
 import 'theme.dart';
 
-/// Explains what moving means, and asks for the passphrase if there is one.
+/// Explains what moving or linking means, and asks for the passphrase if there is one.
 class LeavePage extends StatefulWidget {
-  const LeavePage(this.onLeave, {super.key});
+  const LeavePage(this.onLeave, {super.key, this.links = false});
 
   final void Function(String? passphrase) onLeave;
+
+  /// Whether the account stays here too.
+  final bool links;
 
   @override
   State<LeavePage> createState() => _LeavePageState();
@@ -47,25 +51,35 @@ class _LeavePageState extends State<LeavePage> {
 
   @override
   Widget build(BuildContext context) => Scaffold(
-    appBar: AppBar(title: const Text('Move to another device')),
+    appBar: AppBar(
+      title: Text(widget.links ? 'Link a device' : 'Move to another device'),
+    ),
     body: ListView(
       padding: const EdgeInsets.fromLTRB(20, 8, 20, 32),
       children: [
         Text(
-          'Your account, contacts and chats go to the other device. Your '
-          'contacts notice nothing.',
+          widget.links
+              ? 'The other device gets a copy of your contacts and chats. After '
+                    'that, both show the same messages, and each works while the '
+                    'other one is off.'
+              : 'Your account, contacts and chats go to the other device. Your '
+                    'contacts notice nothing.',
           style: context.type.bodyLarge,
         ),
         const SizedBox(height: 12),
         Text(
-          'They are then erased from this $device, because Supi can only be on '
-          'one device at a time.',
+          widget.links
+              ? 'Your contacts can tell how many devices you use. This $device '
+                    'stays the main one: only here you can link and remove '
+                    'devices.'
+              : 'They are then erased from this $device. To use Supi on both, '
+                    'choose “Linked devices” instead.',
           style: context.type.bodyLarge,
         ),
         const SizedBox(height: 24),
         const _Step(
           Icons.install_mobile_outlined,
-          'Install Supi on the other device and choose “Move from another '
+          'Install Supi on the other device and choose “I have Supi on another '
           'device”.',
         ),
         const _Step(
@@ -162,8 +176,10 @@ class _MovePageState extends State<MovePage> {
     if (move.stage == MoveStage.sending &&
         !await confirm(
           context,
-          title: 'Stop moving?',
-          body: 'Nothing changes. Your chats stay on the old device.',
+          title: move.links ? 'Stop linking?' : 'Stop moving?',
+          body: move.links
+              ? 'The new device does not get your account.'
+              : 'Nothing changes. Your chats stay on the old device.',
           action: 'Stop',
         )) {
       return;
@@ -192,7 +208,11 @@ class _MovePageState extends State<MovePage> {
                 )
               : null,
           title: Text(
-            move.leaves ? 'Move to another device' : 'Move from another device',
+            !move.leaves
+                ? 'From another device'
+                : move.links
+                ? 'Link a device'
+                : 'Move to another device',
           ),
         ),
         body: ListView(
@@ -216,8 +236,15 @@ class _MovePageState extends State<MovePage> {
     MoveStage.done => _say(
       context,
       Icons.check_circle_outline,
-      move.leaves ? 'You have moved' : 'Welcome to your new device',
-      move.leaves
+      move.links
+          ? 'Linked'
+          : move.leaves
+          ? 'You have moved'
+          : 'Welcome to your new device',
+      move.links
+          ? 'Both devices now use your account. It can take a few minutes until '
+                'every contact has met the new one.'
+          : move.leaves
           ? 'Everything is on the other device now, and erased from this one.'
           : 'Your chats are here, and the old device is no longer used.',
       [FilledButton(onPressed: widget.onClose, child: const Text('Done'))],
@@ -225,7 +252,7 @@ class _MovePageState extends State<MovePage> {
     MoveStage.failed => _say(
       context,
       Icons.error_outline,
-      'Not moved',
+      move.links ? 'Not linked' : 'Not moved',
       move.problem ?? '',
       [FilledButton(onPressed: widget.onClose, child: const Text('Close'))],
     ),
@@ -313,7 +340,7 @@ class _MovePageState extends State<MovePage> {
     if (move.leaves) ...[
       FilledButton(
         onPressed: () => move.confirm(true),
-        child: const Text('Yes, move everything'),
+        child: Text(move.links ? 'Yes, link it' : 'Yes, move everything'),
       ),
       const SizedBox(height: 12),
       OutlinedButton(
@@ -371,9 +398,10 @@ class _MovePageState extends State<MovePage> {
     const SizedBox(height: 8),
     Text(
       move.leaves
-          ? 'There, choose “Move from another device”, then “Scan or paste a '
-                'code instead”.'
-          : 'There, open Settings and choose “Move to another device”.',
+          ? 'There, choose “I have Supi on another device”, then “Scan or paste '
+                'a code instead”.'
+          : 'There, open Settings and choose “Linked devices” to use both, or '
+                '“Move to another device” to change over.',
       style: context.type.bodyLarge!.copyWith(color: context.hues.quiet),
     ),
     if (!move.online) ...[
@@ -427,6 +455,85 @@ class _MovePageState extends State<MovePage> {
     const SizedBox(height: 8),
     _other('Show a code instead'),
   ];
+}
+
+/// This user's devices, and on the main one the way to change them.
+class DevicesPage extends StatelessWidget {
+  const DevicesPage(this.onLink, {super.key});
+
+  final void Function(String? passphrase) onLink;
+
+  @override
+  Widget build(BuildContext context) => Live(
+    builder: (context, engine) {
+      final all = engine.ownDevices;
+      return Scaffold(
+        appBar: AppBar(title: const Text('Linked devices')),
+        body: ListView(
+          children: [
+            Padding(
+              padding: const EdgeInsets.fromLTRB(20, 4, 20, 16),
+              child: Text(
+                'Use your account on up to ${DeviceList.most} devices. Each has '
+                'keys of its own and works while the others are off.',
+                style: context.type.bodyMedium,
+              ),
+            ),
+            for (final d in all)
+              ListTile(
+                leading: Icon(
+                  d.name.contains('computer') || d.name == 'Mac'
+                      ? Icons.computer
+                      : Icons.smartphone,
+                ),
+                title: Text(d.name),
+                subtitle: switch ((d.isThis, d.isMain)) {
+                  (true, true) => const Text('This device, main'),
+                  (true, false) => const Text('This device'),
+                  (false, true) => const Text('Main'),
+                  _ => null,
+                },
+                trailing: !engine.isMain || d.isMain
+                    ? null
+                    : IconButton(
+                        tooltip: 'Remove ${d.name}',
+                        icon: const Icon(Icons.close),
+                        onPressed: () => _remove(context, engine, d),
+                      ),
+              ),
+            Padding(
+              padding: const EdgeInsets.all(20),
+              child: engine.canLink
+                  ? FilledButton(
+                      onPressed: () =>
+                          push(context, LeavePage(onLink, links: true)),
+                      child: const Text('Link a device'),
+                    )
+                  : Text(
+                      engine.isMain
+                          ? 'Remove a device to link another one.'
+                          : 'You can link and remove devices on the main one.',
+                      style: context.type.bodySmall,
+                    ),
+            ),
+          ],
+        ),
+      );
+    },
+  );
+
+  Future<void> _remove(BuildContext context, Engine e, OwnDevice d) async {
+    if (await confirm(
+      context,
+      title: 'Remove ${d.name}?',
+      body:
+          'It gets no more messages, and erases your account when it goes '
+          'online. Until then, whoever has it can still read what is on it.',
+      action: 'Remove',
+    )) {
+      await e.removeDevice(d.id);
+    }
+  }
 }
 
 /// Shown on a device that gave its account away without hearing the end of it.

@@ -31,7 +31,7 @@ void main() {
       WelcomePage(onCreate: (_) {}, onArrive: () => arrives = true),
     );
     await shoot(t, '40-welcome');
-    await t.tap(find.text('Move from another device'));
+    await t.tap(find.text('I have Supi on another device'));
     expect(arrives, isTrue);
 
     // Asks for the passphrase before anything else.

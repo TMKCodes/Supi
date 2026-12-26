@@ -28,10 +28,17 @@ Future<void> turnOnNotifications(BuildContext context, Notifier n) async {
 }
 
 class SettingsPage extends StatelessWidget {
-  const SettingsPage({super.key, this.notifier, this.onLeave, this.onErase});
+  const SettingsPage({
+    super.key,
+    this.notifier,
+    this.onLeave,
+    this.onLink,
+    this.onErase,
+  });
 
   final Notifier? notifier;
   final void Function(String? passphrase)? onLeave;
+  final void Function(String? passphrase)? onLink;
   final VoidCallback? onErase;
 
   @override
@@ -87,9 +94,19 @@ class SettingsPage extends StatelessWidget {
             ),
             onTap: () => push(context, const RelaysPage()),
           ),
+          if (onLink != null)
+            ListTile(
+              leading: const Icon(Icons.devices_outlined),
+              title: const Text('Linked devices'),
+              subtitle: Text(switch (engine.ownDevices.length) {
+                1 => 'Use your account on up to ${DeviceList.most} devices',
+                final n => '$n of ${DeviceList.most} devices',
+              }),
+              onTap: () => push(context, DevicesPage(onLink!)),
+            ),
           if (onLeave != null)
             ListTile(
-              leading: const Icon(Icons.phonelink_outlined),
+              leading: const Icon(Icons.move_up),
               title: const Text('Move to another device'),
               subtitle: const Text(
                 'Takes your account, contacts and chats along',
@@ -126,7 +143,14 @@ class SettingsPage extends StatelessWidget {
                       'this $device. Nobody can restore them.\n\n'
                       'Your contacts are not told, and they keep the messages '
                       'they have. Leave your groups first if the others should '
-                      'know.',
+                      'know.'
+                      '${engine.ownDevices.length == 1
+                          ? ''
+                          : engine.isMain
+                          ? '\n\nThis is your main device. The other ones go on, '
+                                'but you can never link or remove any again. Move '
+                                'to another device instead to keep that.'
+                          : '\n\nYour other devices keep everything.'}',
                   action: 'Remove',
                 )) {
                   onErase!();
@@ -136,8 +160,12 @@ class SettingsPage extends StatelessWidget {
           Padding(
             padding: const EdgeInsets.all(20),
             child: Text(
-              'Your messages and keys exist only on this $device. If you lose it '
-              'or delete the app, they are gone and nobody can restore them.',
+              engine.ownDevices.length > 1
+                  ? 'Your messages and keys exist only on your own devices. '
+                        'If you lose all of them, nobody can restore anything.'
+                  : 'Your messages and keys exist only on this $device. If you '
+                        'lose it or delete the app, they are gone and nobody '
+                        'can restore them.',
               style: context.type.bodySmall,
             ),
           ),

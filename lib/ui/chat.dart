@@ -236,7 +236,7 @@ class _ChatPageState extends State<ChatPage> with WidgetsBindingObserver {
           .firstOrNull
           ?.id;
       final group = chat.group;
-      final direct = engine.links.isOpen(chat.id);
+      final direct = engine.links.reaches(chat.id);
       return PopScope(
         canPop: !emoji,
         onPopInvokedWithResult: (popped, _) {

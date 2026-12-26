@@ -73,7 +73,10 @@ class Links {
   /// After a failure: when to try again, and how often it has failed.
   final _pauses = <String, (int until, int count)>{};
 
-  bool isOpen(String contact) => _links[contact]?.open ?? false;
+  bool isOpen(String device) => _links[device]?.open ?? false;
+
+  /// Whether any device of [account] is connected directly.
+  bool reaches(String account) => _engine.devicesOf(account).any(isOpen);
   bool _holds(String contact) => _links[contact]?.holds ?? false;
 
   /// Both learn each other's IP address, so only people in the chat list.
@@ -81,13 +84,18 @@ class Links {
     if (openWire == null || _engine._closed || !_engine.sendsDirectly) {
       return false;
     }
-    return _engine.chat(contact) != null &&
-        _engine.isQuantumSafe(contact) &&
+    final owner = _engine._ownerOf(contact);
+    return _engine._epoch(contact) != null &&
         _engine.db.select(
-          'SELECT 1 FROM contacts WHERE id = ? AND hidden = 0 '
-          'AND send_box IS NOT NULL',
+          'SELECT 1 FROM contacts WHERE id = ? AND send_box IS NOT NULL',
           [contact],
-        ).isNotEmpty;
+        ).isNotEmpty &&
+        (owner == _engine.me ||
+            _engine.chat(owner) != null &&
+                _engine.db.select(
+                  'SELECT 1 FROM contacts WHERE id = ? AND hidden = 0',
+                  [owner],
+                ).isNotEmpty);
   }
 
   /// Sets up a connection to [contact] unless there is one or it cannot be.
@@ -196,7 +204,7 @@ class Links {
         if (l != null &&
             !l.open &&
             l.mine &&
-            _engine.me.compareTo(contact) < 0) {
+            _engine.self.compareTo(contact) < 0) {
           return;
         }
         final held = l?.holds ?? false;
@@ -280,10 +288,24 @@ class Links {
     g.limit = Timer(const Duration(seconds: 15), () => g.finish(null));
   }
 
+  /// Like [fetch], from whichever device of [account] has it.
+  Future<List<NostrEvent>?> fetchFrom(
+    String account,
+    String msg,
+    int part,
+  ) async {
+    for (final d in _engine.devicesOf(account)) {
+      if (await fetch(d, msg, part) case final r?) return r;
+    }
+    return null;
+  }
+
   /// Tells the sender that nobody has to upload [msg] any more.
-  void got(String contact, String msg) {
-    final l = _links[contact];
-    if (l != null && l.open) unawaited(_write(l, ['GOT', msg]));
+  void got(String account, String msg) {
+    for (final d in _engine.devicesOf(account)) {
+      final l = _links[d];
+      if (l != null && l.open) unawaited(_write(l, ['GOT', msg]));
+    }
   }
 
   void _heard(_Link l, String text) {
@@ -403,7 +425,8 @@ extension DirectMedia on Engine {
       [heldDue],
     )) {
       final msg = r['msg'] as String, c = r['contact'] as String;
-      if (r['chat'] == c) links.reach(c);
+      final owner = _ownerOf(c);
+      if (r['chat'] == owner || owner == me) links.reach(c);
       // Part of it may already be on a relay. Then it goes on that way.
       if (!links.isOpen(c) ||
           db.select('SELECT 1 FROM uploads WHERE msg = ?', [msg]).isNotEmpty) {
@@ -487,8 +510,8 @@ extension DirectMedia on Engine {
     final m = db.select(
       'SELECT m.box, m.sym, m.data, m.root FROM media m '
       'JOIN messages x ON x.id = m.msg JOIN receipts r ON r.msg = m.msg '
-      'WHERE m.msg = ? AND x.sender = ? AND r.contact = ?',
-      [msg, me, contact],
+      'WHERE m.msg = ? AND x.sender = ? AND (r.contact = ? OR ? = x.sender) LIMIT 1',
+      [msg, me, _ownerOf(contact), _ownerOf(contact)],
     ).single;
     if (media == null || part < 0) throw StateError('not here');
     final sym = safe.openBlob('sym $msg', m['sym'])!;

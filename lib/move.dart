@@ -1,5 +1,6 @@
 import 'dart:io';
 
+import 'core/engine.dart';
 import 'core/move.dart';
 import 'core/store.dart';
 import 'main.dart';
@@ -45,11 +46,51 @@ class LeavingApp implements Leaving {
   Future<void> erase() => _session.erase();
 }
 
+/// Gives another device a copy of the account.
+class LendingApp implements Lending {
+  LendingApp(this._session, this._passphrase);
+
+  final Session _session;
+  final String? _passphrase;
+  String? _id;
+
+  @override
+  String get account => _session.engine!.me;
+
+  @override
+  Future<Cargo> pack(Json application) async {
+    final e = _session.engine!;
+    final safeKey = _passphrase == null ? null : e.safe.takeAlong();
+    final (file, databaseKey) = await databaseAsIs();
+    final copy = File('${file.path}.copy');
+    final (id, key) = await e.admitDevice(
+      application,
+      thisName: deviceName,
+      copy: copy,
+      databaseKey: databaseKey,
+    );
+    _id = id;
+    return Cargo(copy, key, passphrase: _passphrase, safeKey: safeKey);
+  }
+
+  @override
+  Future<void> confirm() => _session.engine!.confirmDevice(_id!);
+
+  @override
+  Future<void> takeBack() async {
+    final id = _id;
+    if (id != null) await _session.engine?.removeDevice(id);
+  }
+}
+
 /// Takes in the account of another device.
 class ArrivingApp implements Arriving {
   ArrivingApp(this._session);
 
   final Session _session;
+
+  @override
+  String get name => deviceName;
 
   @override
   Future<File> stage() => arrivingFile();

@@ -64,6 +64,9 @@ class New implements Arriving {
   Future<void>? hold;
 
   @override
+  String get name => 'Computer';
+
+  @override
   Future<File> stage() async {
     // The real one asks the system for the folder.
     await Future<void>.delayed(const Duration(milliseconds: 50));

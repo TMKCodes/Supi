@@ -20,7 +20,7 @@ There is no version for iPhones.
 | `supi-{version}-macos.zip` | macOS 12 and newer, Intel and Apple silicon |
 | `supi-{version}-linux-x64.tar.gz`, `supi-{version}-linux-arm64.tar.gz` | Linux, such as Ubuntu 22.04 and newer |
 
-Unpack the whole file first and keep the folder together. A computer is a contact of its own: it does not show the chats on your phone.
+Unpack the whole file first and keep the folder together. To see the chats on your phone here too, choose **I have Supi on another device** and link it from **Settings > Linked devices** on the phone. Your contacts need this version as well before they get what you write on the computer.
 
 - **Windows:** open `supi.exe`. If Windows says it protected your PC, choose **More info**, then **Run anyway**.
 - **macOS:** move Supi to Applications and open it. When macOS refuses, open **System Settings > Privacy & Security** and choose **Open Anyway**.

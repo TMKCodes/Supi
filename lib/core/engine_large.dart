@@ -433,7 +433,7 @@ extension LargeMedia on Engine {
         if (hashes.isNotEmpty && !here.any(wanted.contains)) break;
         if (_closed) return false;
         final events = url == null
-            ? await links.fetch(from, msg, b)
+            ? await links.fetchFrom(from, msg, b)
             : await pool.collect(url, keys.box(b));
         if (_closed) return false;
         if (events == null) {
