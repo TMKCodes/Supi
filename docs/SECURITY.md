@@ -1,0 +1,150 @@
+# Security design
+
+Status: tested, not independently audited. Get an audit before telling people to
+rely on it for their safety.
+
+## Layers
+
+1. **Message encryption.** Signal protocol (X3DH and Double Ratchet) through
+   `libsignal_protocol_dart`. Every message has its own key. Keys are deleted
+   after use, so taking a phone later does not decrypt recorded traffic.
+2. **Quantum resistant layer.** Each Signal message is encrypted once more with
+   keys from ML-KEM-1024. See below.
+3. **Envelope.** Signal messages reveal identity keys and counters in their
+   headers. Each one is therefore sealed again with NIP-44 v2, padded, signed by
+   a key used once, and dated up to two days back (NIP-59 style).
+4. **Mailboxes.** Every contact writes to a different random address. Removing a
+   contact deletes the address and its keys.
+5. **Storage.** The database is encrypted with ChaCha20-Poly1305 (SQLite3
+   Multiple Ciphers). The key is in the Android Keystore or iOS Keychain. Cloud
+   backup is turned off on Android. The app refuses to start without the cipher.
+
+## Invites replace the key server
+
+An invite holds an identity key, one-time prekeys, a mailbox and relay addresses,
+all signed. It works for one person for seven days, and its keys are destroyed on
+first use. Whoever intercepts an unused invite can use it first or replace it, so
+people who did not meet in person should compare safety numbers.
+
+Invite codes are read on the phone with open source code (ZXing). Camera pictures
+are not stored or sent anywhere.
+
+## Groups
+
+Each message is encrypted separately for each member, so removing someone takes
+effect at once. Only the creator can change a group. Members who do not know each
+other are introduced by the creator, who could substitute keys while doing so.
+Safety numbers between two members can be compared only once they are contacts.
+
+## Quantum resistant layer
+
+Someone can record messages now and decrypt them once a quantum computer can
+break elliptic curves. To prevent that, the first message to a new contact
+carries an ML-KEM-1024 public key (FIPS 203). The other phone answers with a
+secret that only the owner of that key can recover. Signal messages are then
+encrypted with ChaCha20 and HMAC-SHA256 under keys derived from that secret, and
+attachments under random keys sent inside those messages.
+
+- Nothing the user writes is sent before this layer exists. Only the first
+  greeting travels without it: name, mailbox address, relays and identity key.
+  Acknowledgements, which hold random numbers, can too.
+- Keys are replaced after a week or 500 messages. Each depends on the one before.
+  Old ones are deleted 15 days after being replaced, so a stolen phone together
+  with recorded traffic and a quantum computer exposes at most about that long.
+- Chats from before this layer set it up by themselves once both phones have a
+  version that knows it.
+- `pqcrypto` is pinned to one version and tested against values from OpenSSL.
+
+## Attachments
+
+Each photo, voice message or file is split into pieces and sealed for a one-time
+mailbox on the relays its recipients already use, so receiving one never contacts
+a new server. The key and the hash of every piece travel inside the Signal
+message. The recipient forgets the key after collecting.
+
+- Photos are redrawn before sending, which removes location and camera details.
+  Files are sent unchanged, including any hidden details.
+- Recordings are held in memory. On Android, playback is too. On iOS the player
+  writes a temporary unencrypted copy.
+- Photos and files that the user picks pass briefly through the app's private
+  cache. A copy that the user saves to the phone is not encrypted.
+- Profile pictures are redrawn the same way and sent as ordinary encrypted
+  messages to contacts and fellow group members. Anyone can choose any picture,
+  so it proves nothing about who they are. Safety numbers do.
+- Attachments are stored inside the encrypted database and are deleted with
+  their message. Sealed pieces stay on relays until they expire.
+- The number of pieces tells a relay roughly how large an attachment is.
+- Received photos must be JPEG and at most 4096 pixels a side. They are still
+  decoded by the phone's own image code, as in other messengers.
+
+## Calls
+
+Sound goes directly from phone to phone over WebRTC. No server carries it. The
+messages that set up a call are ordinary encrypted messages.
+
+- **Whoever you call or answer learns your IP address**, which reveals your network
+  provider and rough location. An incoming call reveals nothing until it is
+  answered, except that the phone is on. People known
+  only from a group can ring you through that group, but not directly.
+- To find a path, each phone asks `stun.nextcloud.com` and `stun.cloudflare.com`
+  for its public address when it calls or answers. They see that address and the
+  time, not who is called.
+- WebRTC's own encryption (DTLS-SRTP) relies on elliptic curves. Each sound frame
+  is therefore first encrypted with AES-GCM under a random key, one per direction,
+  that travels inside a message with the quantum resistant layer. The fingerprint
+  of the WebRTC certificate travels the same way, so nobody in between can take
+  part without breaking those messages. Frames that fail are dropped, not played.
+- The network can see that two addresses exchange a steady stream, for how long,
+  and that it looks like a call.
+- An incoming call shows the caller's name over the lock screen. Only the call page
+  may appear there. The notification hides the name if the phone hides private
+  content.
+- In a group call, every phone has its own connection and its own keys with every
+  other one. **Everyone in the call learns your IP address**, also people you know
+  only from the group. The limit of 8 people comes from sending the sound to each
+  of them separately.
+- Everyone in a group is told who joins and leaves its call. Someone removed from
+  the group is cut off from the call by each phone as soon as it learns of it.
+- Calls are never recorded. The chat keeps a line with the outcome and length,
+  which disappears under the same timer as messages.
+
+## Notifications
+
+When turned on, an Android foreground service keeps the app connected to its
+relays, so no push company learns when messages arrive. The screen and the
+service share one running messenger, because two would corrupt the ratchet state.
+
+- A notification holds the name of the chat and a count, never the text. Android
+  and apps allowed to read notifications can see that. The name is left out on
+  lock screens set to hide sensitive content.
+- While notifications are on, relays see the phone as connected around the clock.
+- The database stays open in memory for as long as the service runs.
+
+## Who can see what
+
+| | Content | Your contacts | Your IP address | Timing and size |
+| --- | --- | --- | --- | --- |
+| Relay | No | No names or keys | **Yes** | **Yes**, size rounded up |
+| Network provider | No | No | Yes | Yes, and which relays |
+| Contact | Yes | No | In a call, or if they run a relay you use | Yes |
+| Address lookup server | No | No | When you call or answer | Time of calls |
+
+## Known limits
+
+- A relay sees one connection collect from all of your mailboxes and can group
+  them. Relays working together could correlate senders and recipients by time and
+  IP address. Use a VPN or Tor on the phone if that matters. Tor is not built in.
+- A contact or a group member can name a relay they run, and learn your IP
+  address when you write to them. You are warned about unusual relays when you use
+  an invite, but not for group introductions or later relay changes.
+- The quantum resistant layer is our own combination of standard parts and has
+  not been reviewed. It lies around the Signal layer, so a flaw in it does not
+  weaken that one. A quantum computer that exists while two people connect could
+  still interfere, because signatures and invites use elliptic curves.
+- The ML-KEM code is written in Dart, which cannot promise that its running time
+  never depends on secrets.
+- Relays can drop or delay messages. Several relays and repeated sending reduce
+  this but cannot rule it out.
+- Deleted and disappearing messages depend on the other app cooperating.
+- An unlocked or compromised phone exposes everything. There is no app lock yet.
+- Losing the phone loses the identity and all messages.

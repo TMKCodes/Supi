@@ -1,0 +1,119 @@
+import 'dart:convert';
+import 'dart:typed_data';
+
+enum CallStep {
+  /// Starts a call.
+  offer,
+
+  /// The other phone has received the offer and rings.
+  ringing,
+  answer,
+
+  /// The caller's network changed, so the phones look for a new path.
+  move,
+  moved,
+  end,
+
+  /// In a group, to every member: starts a call, or joins the one that is on.
+  start,
+  join,
+
+  /// The reply from someone who is in the call already.
+  here,
+
+  /// The reply when no more people fit.
+  full,
+}
+
+/// One message between two phones that sets up or ends a call. The sound itself
+/// goes directly from phone to phone and never through here.
+class CallSignal {
+  const CallSignal(
+    this.contact,
+    this.call,
+    this.step, {
+    this.sdp,
+    this.key,
+    this.why,
+    this.at = 0,
+    this.turn = 0,
+    this.group,
+  });
+
+  final String contact;
+
+  /// Random identifier of the call between two phones. With [CallStep.start],
+  /// [CallStep.join], [CallStep.here] and a group's [CallStep.end], it instead
+  /// stands for the sender's stay in the group call.
+  final String call;
+  final CallStep step;
+
+  /// Network addresses and the fingerprint of the connection's certificate.
+  final String? sdp;
+
+  /// Encrypts the sound that the sender of this signal will send.
+  final Uint8List? key;
+
+  /// `busy` or `declined`, with [CallStep.end].
+  final String? why;
+
+  /// When an offer was made, in milliseconds.
+  final int at;
+
+  /// Which search for a new path this belongs to, with [CallStep.move] and
+  /// [CallStep.moved].
+  final int turn;
+
+  /// The group whose call this is about. Null for a call between two people.
+  final String? group;
+
+  static const _maxSdp = 16000;
+
+  Map<String, dynamic> toJson() => {
+    'call': call,
+    'step': step.name,
+    'sdp': ?sdp,
+    if (key != null) 'key': base64.encode(key!),
+    'why': ?why,
+    'g': ?group,
+    if (_dated.contains(step)) 'at': at,
+    if (turn > 0) 'turn': turn,
+  };
+
+  static const _dated = {CallStep.offer, CallStep.start, CallStep.join};
+  static const _groupOnly = {
+    CallStep.start,
+    CallStep.join,
+    CallStep.here,
+    CallStep.full,
+  };
+
+  /// Throws when a field that [step] needs is missing or not plausible.
+  factory CallSignal.fromJson(String contact, Map<String, dynamic> j) {
+    final call = j['call'] as String;
+    final step = CallStep.values.byName(j['step'] as String);
+    final sdp = j['sdp'] as String?;
+    final key = j['key'] == null ? null : base64.decode(j['key'] as String);
+    final needsKey = step == CallStep.offer || step == CallStep.answer;
+    final needsSdp =
+        needsKey || step == CallStep.move || step == CallStep.moved;
+    final group = j['g'] as String?;
+    if (!RegExp(r'^[0-9a-f]{32}$').hasMatch(call) ||
+        (group == null && _groupOnly.contains(step)) ||
+        (needsSdp && (sdp == null || sdp.length > _maxSdp)) ||
+        (needsKey && key?.length != 32)) {
+      throw const FormatException('bad call');
+    }
+    return CallSignal(
+      contact,
+      call,
+      step,
+      sdp: sdp,
+      key: key,
+      why: j['why'] as String?,
+      group: group,
+      at: _dated.contains(step) ? j['at'] as int : 0,
+      turn: j['turn'] as int? ?? 0,
+    );
+  }
+}
