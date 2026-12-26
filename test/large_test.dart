@@ -122,56 +122,61 @@ void main() {
     expect(listCount(maxLargeBytes), lessThan(5));
   });
 
-  test('a video arrives, and can be read from anywhere', () async {
-    final relay = await startRelay();
-    final a = Device('A', [relay.url]), b = Device('B', [relay.url]);
-    await befriend(a, b);
-    final d = noise(3 * 1000 * 1000);
-    final seen = <double>[];
-    final id = await a.engine.sendLarge(
-      b.engine.me,
-      video(d),
-      onDisk(d),
-      caption: 'The lake',
-      onProgress: (p) {
-        seen.add(p);
-        return true;
-      },
-    );
-    expect(seen.last, 1);
-    expect(a.engine.progress(id), isNotNull);
-    // Text and small things do not wait behind it.
-    final text = await a.engine.sendText(b.engine.me, 'meanwhile');
-    await until(() => a.engine.message(text)!.status == Delivery.delivered);
-    await until(
-      () => b.engine.message(id) != null,
-      limit: const Duration(seconds: 40),
-    );
-    final m = b.engine.message(id)!;
-    expect(m.summary, 'Video: The lake');
-    expect((m.media!.width, m.media!.seconds), (1280, 61));
-    expect(m.media!.poster, still);
-    await ready(b, id);
-    for (final x in [a, b]) {
-      expect(await whole(x, id, d.length), d);
-      expect(
-        await x.engine.readLarge(id, 100000, 100010),
-        d.sublist(100000, 100010),
+  test(
+    'a video arrives, and can be read from anywhere',
+    () async {
+      final relay = await startRelay();
+      final a = Device('A', [relay.url]), b = Device('B', [relay.url]);
+      await befriend(a, b);
+      final d = noise(3 * 1000 * 1000);
+      final seen = <double>[];
+      final id = await a.engine.sendLarge(
+        b.engine.me,
+        video(d),
+        onDisk(d),
+        caption: 'The lake',
+        onProgress: (p) {
+          seen.add(p);
+          return true;
+        },
       );
-      expect(
-        await x.engine.readLarge(id, d.length - 3, d.length + 99),
-        d.sublist(d.length - 3),
+      expect(seen.last, 1);
+      expect(a.engine.progress(id), isNotNull);
+      // Text and small things do not wait behind it.
+      final text = await a.engine.sendText(b.engine.me, 'meanwhile');
+      await until(() => a.engine.message(text)!.status == Delivery.delivered);
+      await until(
+        () => b.engine.message(id) != null,
+        limit: const Duration(seconds: 40),
       );
-      expect(await x.engine.readLarge(id, d.length, d.length + 1), isNull);
-      expect(x.engine.progress(id), isNull);
-    }
-    // The key does not outlive its use.
-    expect(b.engine.db.select('SELECT sym FROM media').single['sym'], isNull);
+      final m = b.engine.message(id)!;
+      expect(m.summary, 'Video: The lake');
+      expect((m.media!.width, m.media!.seconds), (1280, 61));
+      expect(m.media!.poster, still);
+      await ready(b, id);
+      for (final x in [a, b]) {
+        expect(await whole(x, id, d.length), d);
+        expect(
+          await x.engine.readLarge(id, 100000, 100010),
+          d.sublist(100000, 100010),
+        );
+        expect(
+          await x.engine.readLarge(id, d.length - 3, d.length + 99),
+          d.sublist(d.length - 3),
+        );
+        expect(await x.engine.readLarge(id, d.length, d.length + 1), isNull);
+        expect(x.engine.progress(id), isNull);
+      }
+      // The key does not outlive its use.
+      expect(b.engine.db.select('SELECT sym FROM media').single['sym'], isNull);
 
-    await a.engine.deleteForEveryone(id);
-    await until(() => b.engine.message(id)!.kind == 'deleted');
-    expect((pieces(a), pieces(b)), (0, 0));
-  }, timeout: const Timeout(Duration(minutes: 2)));
+      await a.engine.deleteForEveryone(id);
+      await until(() => b.engine.message(id)!.kind == 'deleted');
+      expect((pieces(a), pieces(b)), (0, 0));
+    },
+    timeout: const Timeout(Duration(minutes: 2)),
+    tags: 'slow',
+  );
 
   test('the player gets any part, and strangers get nothing', () async {
     final a = Device('A', ['ws://127.0.0.1:1'], online: false);
@@ -214,49 +219,60 @@ void main() {
     }
   });
 
-  test('goes on where it stopped, on both sides', () async {
-    final relay = await startRelay();
-    final a = Device('A', [relay.url]), b = Device('B', [relay.url]);
-    await befriend(a, b);
-    await b.goOffline();
-    final d = noise(3 * 1000 * 1000);
-    final id = await a.engine.sendLarge(b.engine.me, video(d), onDisk(d));
-    int done() =>
-        a.engine.db.select('SELECT max(done) n FROM uploads').first['n']
-            as int? ??
-        0;
-    await until(() => done() > 10, limit: const Duration(seconds: 20));
-    await a.goOffline();
-    final before = relay.dump().length;
-    a.comeOnline();
-    expect(done(), greaterThan(10));
-    await until(
-      () => a.engine.message(id)!.status == Delivery.sent,
-      limit: const Duration(seconds: 40),
-    );
-    // Nothing but the batch that was under way was sent twice.
-    expect(before, greaterThan(10));
-    expect(relay.dump().length, lessThan(largeCount(d.length) + 30));
-    b.comeOnline();
-    await until(() => pieces(b) > 5, limit: const Duration(seconds: 20));
-    await b.goOffline();
-    b.comeOnline();
-    expect(pieces(b), greaterThan(5));
-    await ready(b, id);
-    expect(await whole(b, id, d.length), d);
-  }, timeout: const Timeout(Duration(minutes: 2)));
+  test(
+    'goes on where it stopped, on both sides',
+    () async {
+      final relay = await startRelay();
+      final a = Device('A', [relay.url]), b = Device('B', [relay.url]);
+      await befriend(a, b);
+      await b.goOffline();
+      final d = noise(3 * 1000 * 1000);
+      final id = await a.engine.sendLarge(b.engine.me, video(d), onDisk(d));
+      int done() =>
+          a.engine.db.select('SELECT max(done) n FROM uploads').first['n']
+              as int? ??
+          0;
+      await until(() => done() > 10, limit: const Duration(seconds: 20));
+      await a.goOffline();
+      final before = relay.dump().length;
+      a.comeOnline();
+      expect(done(), greaterThan(10));
+      await until(
+        () => a.engine.message(id)!.status == Delivery.sent,
+        limit: const Duration(seconds: 40),
+      );
+      // Nothing but the batch that was under way was sent twice.
+      expect(before, greaterThan(10));
+      expect(relay.dump().length, lessThan(largeCount(d.length) + 30));
+      b.comeOnline();
+      await until(() => pieces(b) > 5, limit: const Duration(seconds: 20));
+      await b.goOffline();
+      b.comeOnline();
+      expect(pieces(b), greaterThan(5));
+      await ready(b, id);
+      expect(await whole(b, id, d.length), d);
+    },
+    timeout: const Timeout(Duration(minutes: 2)),
+    tags: 'slow',
+  );
 
-  test('one of two relays fails halfway', () async {
-    final r1 = await startRelay(), r2 = await startRelay(auth: false);
-    final a = Device('A', [r1.url, r2.url]), b = Device('B', [r1.url, r2.url]);
-    await befriend(a, b);
-    final d = noise(2500000);
-    final id = await a.engine.sendLarge(b.engine.me, video(d), onDisk(d));
-    await until(() => (a.engine.progress(id) ?? 1) > 0.1);
-    await r1.stop();
-    await ready(b, id);
-    expect(await whole(b, id, d.length), d);
-  }, timeout: const Timeout(Duration(minutes: 2)));
+  test(
+    'one of two relays fails halfway',
+    () async {
+      final r1 = await startRelay(), r2 = await startRelay(auth: false);
+      final a = Device('A', [r1.url, r2.url]),
+          b = Device('B', [r1.url, r2.url]);
+      await befriend(a, b);
+      final d = noise(2500000);
+      final id = await a.engine.sendLarge(b.engine.me, video(d), onDisk(d));
+      await until(() => (a.engine.progress(id) ?? 1) > 0.1);
+      await r1.stop();
+      await ready(b, id);
+      expect(await whole(b, id, d.length), d);
+    },
+    timeout: const Timeout(Duration(minutes: 2)),
+    tags: 'slow',
+  );
 
   test('a very large one waits for the user', () async {
     final relay = await startRelay();

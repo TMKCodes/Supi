@@ -97,6 +97,7 @@ signs the files for a release.
     flutter analyze
     flutter test
 
+`flutter test --exclude-tags slow` leaves out the slowest ones, as GitHub does.
 The tests start their own relay and send nothing to the public ones. To save a
 picture of every screen, set the variable `SHOTS` to a folder and run
 `flutter test test/ui_test.dart`.

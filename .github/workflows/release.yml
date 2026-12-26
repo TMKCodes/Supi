@@ -39,7 +39,7 @@ jobs:
           echo "version=$version" >> "$GITHUB_OUTPUT"
       - uses: ./.github/actions/flutter
       - run: flutter analyze
-      - run: flutter test
+      - run: flutter test --exclude-tags slow
 
   android:
     needs: test

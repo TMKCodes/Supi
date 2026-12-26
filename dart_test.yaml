@@ -1,0 +1,4 @@
+tags:
+  # Takes more than about 10 seconds. GitHub leaves these out, so run all tests
+  # yourself before a release.
+  slow:

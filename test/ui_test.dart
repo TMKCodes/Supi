@@ -799,93 +799,99 @@ void main() {
     });
   });
 
-  testWidgets('videos and big files in a chat', (t) async {
-    late Device a, b;
-    late MiniRelay relay;
-    final still = img.encodeJpg(
-      img.fill(
-        img.Image(width: 400, height: 225),
-        color: img.ColorRgb8(90, 140, 120),
-      ),
-    );
-    final usual = autoLoadBytes;
-    autoLoadBytes = 2000000;
-    addTearDown(() => autoLoadBytes = usual);
-    Stream<List<int>> data(int n) => Stream.value(Uint8List(n)..[0] = 1);
-    await go(t, () async {
-      relay = await startRelay();
-      a = Device('Aino', [relay.url]);
-      b = Device('Ben', [relay.url]);
-      await befriend(a, b);
-      final toA = a.engine.me;
-      await b.engine.sendLarge(
-        toA,
-        Media(
-          kind: MediaKind.video,
-          name: 'video.mp4',
-          size: 300000,
-          width: 1280,
-          height: 720,
-          seconds: 75,
-          poster: still,
+  testWidgets(
+    'videos and big files in a chat',
+    (t) async {
+      late Device a, b;
+      late MiniRelay relay;
+      final still = img.encodeJpg(
+        img.fill(
+          img.Image(width: 400, height: 225),
+          color: img.ColorRgb8(90, 140, 120),
         ),
-        data(300000),
-        caption: 'The lake this morning',
       );
-      await b.engine.sendLarge(
-        toA,
-        Media(
-          kind: MediaKind.video,
-          name: 'video.mp4',
-          size: 2100001,
-          width: 720,
-          height: 1280,
-          seconds: 190,
-        ),
-        data(2100001),
-      );
-      await b.engine.sendLarge(
-        toA,
-        const Media(kind: MediaKind.file, name: 'Plans.zip', size: 2100001),
-        data(2100001),
-      );
-      await until(
-        () => a.engine.messages(b.engine.me).where((m) => m.isLive).length == 3,
-        limit: const Duration(seconds: 40),
-      );
-      await until(
-        () => a.engine
-            .messages(b.engine.me)
-            .any((m) => m.media?.state == MediaState.ready),
-      );
-    });
-    await show(t, a.engine, ChatPage(b.engine.me));
-    expect(find.text('1:15'), findsOneWidget);
-    expect(find.text('3:10, 2.1 MB'), findsOneWidget);
-    expect(find.text('2.1 MB, tap to load'), findsOneWidget);
-    await shoot(t, '80-videos');
-    // Without the relay, the transfer stays where it is: a third of the way.
-    await go(t, relay.stop);
-    final file = a.engine
-        .messages(b.engine.me)
-        .firstWhere((m) => m.media?.kind == MediaKind.file);
-    for (var n = 1; n <= 31; n++) {
-      a.engine.db.execute('INSERT INTO pieces VALUES(?,?,?)', [
-        file.id,
-        n,
-        Uint8List(1),
-      ]);
-    }
-    await t.tap(find.text('2.1 MB, tap to load'));
-    await settle(t);
-    expect(find.textContaining('loading'), findsOneWidget);
-    await shoot(t, '81-loading');
-    await t.pumpWidget(const SizedBox());
-    await go(t, () async {
-      await a.goOffline();
-      await b.goOffline();
-    });
-  }, timeout: const Timeout(Duration(minutes: 3)));
+      final usual = autoLoadBytes;
+      autoLoadBytes = 2000000;
+      addTearDown(() => autoLoadBytes = usual);
+      Stream<List<int>> data(int n) => Stream.value(Uint8List(n)..[0] = 1);
+      await go(t, () async {
+        relay = await startRelay();
+        a = Device('Aino', [relay.url]);
+        b = Device('Ben', [relay.url]);
+        await befriend(a, b);
+        final toA = a.engine.me;
+        await b.engine.sendLarge(
+          toA,
+          Media(
+            kind: MediaKind.video,
+            name: 'video.mp4',
+            size: 300000,
+            width: 1280,
+            height: 720,
+            seconds: 75,
+            poster: still,
+          ),
+          data(300000),
+          caption: 'The lake this morning',
+        );
+        await b.engine.sendLarge(
+          toA,
+          Media(
+            kind: MediaKind.video,
+            name: 'video.mp4',
+            size: 2100001,
+            width: 720,
+            height: 1280,
+            seconds: 190,
+          ),
+          data(2100001),
+        );
+        await b.engine.sendLarge(
+          toA,
+          const Media(kind: MediaKind.file, name: 'Plans.zip', size: 2100001),
+          data(2100001),
+        );
+        await until(
+          () =>
+              a.engine.messages(b.engine.me).where((m) => m.isLive).length == 3,
+          limit: const Duration(seconds: 40),
+        );
+        await until(
+          () => a.engine
+              .messages(b.engine.me)
+              .any((m) => m.media?.state == MediaState.ready),
+        );
+      });
+      await show(t, a.engine, ChatPage(b.engine.me));
+      expect(find.text('1:15'), findsOneWidget);
+      expect(find.text('3:10, 2.1 MB'), findsOneWidget);
+      expect(find.text('2.1 MB, tap to load'), findsOneWidget);
+      await shoot(t, '80-videos');
+      // Without the relay, the transfer stays where it is: a third of the way.
+      await go(t, relay.stop);
+      final file = a.engine
+          .messages(b.engine.me)
+          .firstWhere((m) => m.media?.kind == MediaKind.file);
+      for (var n = 1; n <= 31; n++) {
+        a.engine.db.execute('INSERT INTO pieces VALUES(?,?,?)', [
+          file.id,
+          n,
+          Uint8List(1),
+        ]);
+      }
+      await t.tap(find.text('2.1 MB, tap to load'));
+      await settle(t);
+      expect(find.textContaining('loading'), findsOneWidget);
+      await shoot(t, '81-loading');
+      await t.pumpWidget(const SizedBox());
+      await go(t, () async {
+        await a.goOffline();
+        await b.goOffline();
+      });
+    },
+    timeout: const Timeout(Duration(minutes: 3)),
+    tags: 'slow',
+  );
 
   testWidgets('emoji and own name', (t) async {
     late Device a, b;

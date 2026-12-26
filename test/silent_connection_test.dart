@@ -64,5 +64,5 @@ void main() {
       limit: const Duration(seconds: 15),
     );
     expect(tunnel.connections, 3);
-  });
+  }, tags: 'slow');
 }

@@ -227,21 +227,26 @@ void main() {
     expect(a.engine.progress(two), isNull);
   }, timeout: const Timeout(Duration(minutes: 2)));
 
-  test('a transfer that breaks off goes on through relays', () async {
-    final (_, a, b) = await pair();
-    await connect(a, b);
-    final big = noise(4000000);
-    final id = await a.engine.sendLarge(b.engine.me, video(big), onDisk(big));
-    await until(() => pieces(b) > 20, limit: const Duration(seconds: 20));
-    final got = pieces(b);
-    expect(got, lessThan(largeCount(big.length)));
-    // No new connection either.
-    a.engine.links.openWire = null;
-    a.engine.links.closeAll();
-    await ready(b, id);
-    expect(await whole(b, id, big.length), big);
-    await until(() => a.engine.db.select('SELECT 1 FROM direct').isEmpty);
-  }, timeout: const Timeout(Duration(minutes: 2)));
+  test(
+    'a transfer that breaks off goes on through relays',
+    () async {
+      final (_, a, b) = await pair();
+      await connect(a, b);
+      final big = noise(4000000);
+      final id = await a.engine.sendLarge(b.engine.me, video(big), onDisk(big));
+      await until(() => pieces(b) > 20, limit: const Duration(seconds: 20));
+      final got = pieces(b);
+      expect(got, lessThan(largeCount(big.length)));
+      // No new connection either.
+      a.engine.links.openWire = null;
+      a.engine.links.closeAll();
+      await ready(b, id);
+      expect(await whole(b, id, big.length), big);
+      await until(() => a.engine.db.select('SELECT 1 FROM direct').isEmpty);
+    },
+    timeout: const Timeout(Duration(minutes: 2)),
+    tags: 'slow',
+  );
 
   test('nobody gets attachments that were not sent to them', () async {
     final (_, a, b) = await pair();

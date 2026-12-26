@@ -42,7 +42,8 @@ Supi has to be removed from them first, which erases its chats.
 
 1. In `pubspec.yaml`, raise both parts of the version, for example from `1.0.0+1`
    to `1.0.1+2`. Android refuses an update unless the number after `+` has grown.
-2. Commit and push that to `main`.
+2. Run `flutter test` on your own computer. GitHub leaves out the slow tests. Then
+   commit and push to `main`.
 3. Tag it with the same version and push the tag:
 
        git tag v1.0.1
