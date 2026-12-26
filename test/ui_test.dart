@@ -7,6 +7,7 @@ import 'package:burrow/call.dart';
 import 'package:burrow/core/engine.dart';
 import 'package:burrow/core/invite.dart';
 import 'package:burrow/core/media.dart';
+import 'package:burrow/core/mini_relay.dart';
 import 'package:burrow/core/models.dart';
 import 'package:burrow/core/nostr.dart';
 import 'package:burrow/core/safe.dart';
@@ -800,6 +801,7 @@ void main() {
 
   testWidgets('videos and big files in a chat', (t) async {
     late Device a, b;
+    late MiniRelay relay;
     final still = img.encodeJpg(
       img.fill(
         img.Image(width: 400, height: 225),
@@ -811,7 +813,7 @@ void main() {
     addTearDown(() => autoLoadBytes = usual);
     Stream<List<int>> data(int n) => Stream.value(Uint8List(n)..[0] = 1);
     await go(t, () async {
-      final relay = await startRelay();
+      relay = await startRelay();
       a = Device('Aino', [relay.url]);
       b = Device('Ben', [relay.url]);
       await befriend(a, b);
@@ -862,16 +864,19 @@ void main() {
     expect(find.text('3:10, 2.1 MB'), findsOneWidget);
     expect(find.text('2.1 MB, tap to load'), findsOneWidget);
     await shoot(t, '80-videos');
+    // Without the relay, the transfer stays where it is: a third of the way.
+    await go(t, relay.stop);
+    final file = a.engine
+        .messages(b.engine.me)
+        .firstWhere((m) => m.media?.kind == MediaKind.file);
+    for (var n = 1; n <= 31; n++) {
+      a.engine.db.execute('INSERT INTO pieces VALUES(?,?,?)', [
+        file.id,
+        n,
+        Uint8List(1),
+      ]);
+    }
     await t.tap(find.text('2.1 MB, tap to load'));
-    await go(
-      t,
-      () => until(
-        () => a.engine
-            .messages(b.engine.me)
-            .any((m) => (a.engine.progress(m.id) ?? 0) > 0.2),
-        limit: const Duration(seconds: 30),
-      ),
-    );
     await settle(t);
     expect(find.textContaining('loading'), findsOneWidget);
     await shoot(t, '81-loading');
