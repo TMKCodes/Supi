@@ -38,8 +38,8 @@ been built or tested there.
 4. **Calls.** The phones exchange keys in encrypted messages, then connect directly
    over WebRTC.
 
-A new installation uses five public relays. You can replace them in the settings
-or [run your own](#run-a-relay).
+A new installation picks three out of five public relays at random. You can
+change them in the settings or [run your own](docs/RELAY.md).
 
 Two things to know before you use it:
 
@@ -89,8 +89,8 @@ picture of every screen, set the variable `SHOTS` to a folder and run
 
     dart run bin/relay.dart 7447 relay.db
 
-Put it behind a TLS proxy such as Caddy and add its `wss://` address under
-Settings, Relays. Plain `ws://` is accepted only for local network addresses.
+This starts a relay for phones on your own network. [docs/RELAY.md](docs/RELAY.md)
+explains how to use it in Supi and how to set one up on a server.
 
 ## Code
 
