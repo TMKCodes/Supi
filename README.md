@@ -59,6 +59,12 @@ Two things to know before you use it:
   Apple's push service
 - Direct delivery between phones on the same Wi-Fi
 
+## Get it
+
+Published versions are on the
+[releases page](https://github.com/TMKCodes/Supi/releases): the app for Android and
+the relay for Linux, macOS and Windows.
+
 ## Build it
 
 You need [Flutter](https://docs.flutter.dev/get-started/install) with Dart 3.13.4 or
@@ -73,8 +79,9 @@ To make an app file for most current phones:
 
     flutter build apk --release --split-per-abi --target-platform android-arm64
 
-Release builds are signed with the debug key for now. Set up your own signing key
-in `android/app/build.gradle.kts` before giving the app to others.
+A build made this way is signed with your computer's debug key and is only for
+trying out. [docs/RELEASING.md](docs/RELEASING.md) explains how GitHub builds and
+signs the files for a release.
 
 ## Test it
 

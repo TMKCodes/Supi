@@ -56,9 +56,19 @@ You need:
 Phones connect to [Caddy](https://caddyserver.com), which handles the encrypted
 connection and its certificate. Caddy passes the traffic to the relay.
 
-### 1. Build the relay
+### 1. Get the relay
 
-Build on the server, or on another computer with the same system and type of
+**Ready-made.** If the [releases page](https://github.com/TMKCodes/Supi/releases) has
+a relay for your system, download it to the server and unpack it. For most servers
+that is the file ending in `linux-x64.tar.gz`:
+
+    tar -xzf supi-relay-*-linux-x64.tar.gz
+    sudo mkdir -p /opt/supi-relay
+    sudo cp -r supi-relay-*-linux-x64/. /opt/supi-relay/
+
+Then go on to [step 2](#2-keep-it-running).
+
+**Built by you.** Build on the server, or on another computer with the same system and type of
 processor. Only the building needs Flutter.
 
     sudo apt update
@@ -186,7 +196,8 @@ that no other relay holds may be lost.
     sudo systemctl status supi-relay
     sudo journalctl -u supi-relay -n 50
 
-**Updates.** Build the new version, then swap it in. Phones reconnect by themselves.
+**Updates.** With a ready-made relay, stop it, copy the new files as in
+[step 1](#1-get-the-relay) and start it again. Otherwise build the new version, then swap it in. Phones reconnect by themselves.
 
     export PATH="$HOME/flutter/bin:$PATH"
     flutter upgrade

@@ -30,11 +30,21 @@ android {
         versionName = flutter.versionName
     }
 
+    // Set when making a release. See docs/RELEASING.md.
+    val keystore = System.getenv("SUPI_KEYSTORE_FILE")
+    if (keystore != null) {
+        signingConfigs.create("release") {
+            storeFile = file(keystore)
+            storePassword = System.getenv("SUPI_KEYSTORE_PASSWORD")
+            keyAlias = "supi"
+            keyPassword = System.getenv("SUPI_KEYSTORE_PASSWORD")
+        }
+    }
+
     buildTypes {
         release {
-            // TODO: Add your own signing config for the release build.
-            // Signing with the debug keys for now, so `flutter run --release` works.
-            signingConfig = signingConfigs.getByName("debug")
+            // Without the release key, builds are for trying out only.
+            signingConfig = signingConfigs.getByName(if (keystore != null) "release" else "debug")
         }
     }
 }
