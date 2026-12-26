@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
@@ -7,13 +8,16 @@ import 'package:sqlite3/sqlite3.dart' show Database;
 
 import 'call.dart';
 import 'core/engine.dart';
+import 'core/safe.dart';
 import 'core/store.dart';
+import 'lock.dart';
 import 'notify.dart';
 import 'platform.dart';
 import 'ui/call.dart';
 import 'ui/chat.dart';
 import 'ui/common.dart';
 import 'ui/home.dart';
+import 'ui/lock.dart';
 import 'ui/theme.dart';
 import 'ui/welcome.dart';
 
@@ -24,6 +28,7 @@ void main() {
       'Schibsted Grotesk',
     ], await rootBundle.loadString('assets/fonts/OFL.txt'));
   });
+  if (Platform.isAndroid) Safe.chip = PhoneChip();
   // Loaded outside the interface, because the background service runs this
   // without a screen.
   unawaited(session.load());
@@ -69,11 +74,23 @@ class Session extends ChangeNotifier {
 
   void _run(Engine e) {
     engine = e..start();
+    lock.attach(e);
     notifier.attach(e);
     calls.attach(e);
   }
 
   Future<void> erase() async {
+    final old = engine;
+    if (old != null) {
+      // Locked, but still receiving.
+      notifier.detach();
+      await calls.detach();
+      lock.attach(null);
+      engine = null;
+      db = null;
+      notifyListeners();
+      await old.close();
+    }
     await eraseEverything();
     await load();
   }
@@ -87,14 +104,39 @@ class Root extends StatefulWidget {
 }
 
 class _RootState extends State<Root> with WidgetsBindingObserver {
-  final navigator = GlobalKey<NavigatorState>();
+  var navigator = GlobalKey<NavigatorState>();
+  bool locked = false;
 
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     session.addListener(_changed);
+    lock.addListener(_locked);
     notifier.addListener(_openChat);
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    session.removeListener(_changed);
+    lock.removeListener(_locked);
+    notifier.removeListener(_openChat);
+    super.dispose();
+  }
+
+  /// Locking throws every page away, with all that is written on them.
+  void _locked() {
+    if (locked == lock.locked) return;
+    setState(() {
+      locked = lock.locked;
+      navigator = GlobalKey<NavigatorState>();
+    });
+    // Nothing is drawn while the app is not on screen, unless asked to.
+    if (WidgetsBinding.instance.lifecycleState != AppLifecycleState.resumed) {
+      WidgetsBinding.instance.scheduleForcedFrame();
+    }
+    if (!locked) _openChat();
   }
 
   void _changed() {
@@ -104,7 +146,7 @@ class _RootState extends State<Root> with WidgetsBindingObserver {
 
   /// Goes to the chat whose notification was tapped.
   void _openChat() {
-    if (notifier.toOpen == null) return;
+    if (notifier.toOpen == null || lock.locked) return;
     WidgetsBinding.instance.addPostFrameCallback((_) {
       final id = notifier.toOpen;
       final nav = navigator.currentState;
@@ -119,6 +161,8 @@ class _RootState extends State<Root> with WidgetsBindingObserver {
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
+    // First, so that the pages below know whether anyone can see them.
+    lock.onLifecycle(state);
     notifier.onLifecycle(state);
     calls.onLifecycle(state);
     if (state == AppLifecycleState.resumed) session.engine?.wake();
@@ -127,7 +171,12 @@ class _RootState extends State<Root> with WidgetsBindingObserver {
   /// The back button puts a call aside instead of moving the pages under it.
   @override
   Future<bool> didPopRoute() async {
-    if (calls.current == null || !calls.shown) return false;
+    if (calls.current == null || !calls.shown) {
+      if (!lock.closed || lock.locked) return false;
+      // Leaves the app, instead of moving the pages behind the lock.
+      await SystemNavigator.pop();
+      return true;
+    }
     if (calls.current!.stage != CallStage.incoming) await calls.show(false);
     return true;
   }
@@ -145,6 +194,8 @@ class _RootState extends State<Root> with WidgetsBindingObserver {
       page = const Scaffold();
     } else if (session.engine == null) {
       page = WelcomePage(onCreate: session.create);
+    } else if (lock.locked) {
+      page = UnlockPage(onErase: session.erase);
     } else {
       page = HomePage(notifier: notifier);
     }
@@ -176,7 +227,7 @@ class BurrowApp extends StatelessWidget {
       theme: burrowTheme(Brightness.light),
       darkTheme: burrowTheme(Brightness.dark),
       home: home,
-      builder: (_, child) => CallLayer(child: child!),
+      builder: (_, child) => CallLayer(child: LockLayer(child: child!)),
     ),
   );
 }

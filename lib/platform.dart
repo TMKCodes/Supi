@@ -8,6 +8,7 @@ import 'package:path_provider/path_provider.dart';
 import 'package:sqlite3/sqlite3.dart';
 
 import 'core/nostr.dart';
+import 'core/safe.dart';
 import 'core/store.dart';
 
 const _storage = FlutterSecureStorage(
@@ -42,6 +43,40 @@ Future<void> eraseEverything() async {
     if (f.existsSync()) f.deleteSync();
   }
   await _storage.delete(key: 'db');
+  await Safe.chip?.keepOnly(null);
+}
+
+/// See Chip.kt.
+class PhoneChip implements Chip {
+  @override
+  Future<({String name, int rounds})> make() async {
+    final m = (await system.invokeMapMethod<String, Object>('chipMake'))!;
+    return (name: m['name']! as String, rounds: m['rounds']! as int);
+  }
+
+  @override
+  Future<Uint8List> run(String name, Uint8List input, int rounds) async =>
+      (await system.invokeMethod<Uint8List>('chipRun', {
+        'name': name,
+        'input': input,
+        'rounds': rounds,
+      }))!;
+
+  @override
+  Future<void> keepOnly(String? name) =>
+      system.invokeMethod<void>('chipKeep', name);
+}
+
+/// Pickers and players leave unencrypted copies in the app's cache.
+Future<void> clearCache() async {
+  try {
+    final dir = await getTemporaryDirectory();
+    for (final f in dir.listSync()) {
+      f.deleteSync(recursive: true);
+    }
+  } catch (_) {
+    // Something is still in use. The next lock tries again.
+  }
 }
 
 /// The Android side, see Core.kt.

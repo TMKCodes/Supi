@@ -24,6 +24,8 @@ been built or tested there.
 - Notifications while the app is closed, without Google's push service
 - Sending while offline, and delivery when the phones are never online together
 - Safety numbers, an encrypted database and screenshot blocking
+- An app lock (Android) that encrypts your messages with a passphrase of their own.
+  The phone's PIN does not open it, and calls and notifications still arrive
 - Profile pictures and a built-in emoji panel
 
 ## How it works
@@ -54,7 +56,6 @@ Two things to know before you use it:
 - Video calls, and videos over 2 MB
 - Moving to a new phone, backups, and using several devices. Losing the phone
   loses the identity and all messages
-- An app lock
 - Notifications and incoming calls on iOS while the app is closed, which need
   Apple's push service
 - Direct delivery between phones on the same Wi-Fi
@@ -115,6 +116,8 @@ explains how to use it in Supi and how to set one up on a server.
 | `lib/line.dart` | The encrypted sound connection (WebRTC) |
 | `android/.../CallPhone.kt` | Ringtone, lock screen and microphone service |
 | `lib/scan.dart`, `lib/ui/scanner.dart` | Reading invite codes with the camera |
+| `lib/core/safe.dart`, `android/.../Chip.kt` | Encryption of stored messages with the passphrase |
+| `lib/lock.dart`, `android/.../Lock.kt` | When the app locks |
 | `lib/ui/` | Interface |
 | `bin/relay.dart` | Starts the relay on a computer |
 | `lib/notify.dart`, `android/.../Core.kt`, `MailService.kt` | Background connection and notifications |

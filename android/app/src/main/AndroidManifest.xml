@@ -66,6 +66,7 @@
             android:exported="false"
             android:foregroundServiceType="microphone"/>
         <receiver android:name=".HangUpReceiver" android:exported="false"/>
+        <receiver android:name=".LockReceiver" android:exported="false"/>
         <receiver android:name=".WakeReceiver" android:exported="false">
             <intent-filter>
                 <action android:name="android.intent.action.BOOT_COMPLETED"/>

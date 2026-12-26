@@ -4,9 +4,11 @@ import '../core/engine.dart';
 import '../core/invite.dart';
 import '../core/relay_pool.dart';
 import '../core/store.dart';
+import '../lock.dart';
 import '../notify.dart';
 import '../platform.dart';
 import 'common.dart';
+import 'lock.dart';
 import 'media.dart';
 import 'people.dart';
 import 'theme.dart';
@@ -44,6 +46,7 @@ class SettingsPage extends StatelessWidget {
             value: engine.sendsReadReceipts,
             onChanged: engine.setReadReceipts,
           ),
+          if (lock.supported) const LockTile(),
           SwitchListTile(
             secondary: const Icon(Icons.screenshot_outlined),
             title: const Text('Block screenshots'),

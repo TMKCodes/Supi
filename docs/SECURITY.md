@@ -18,6 +18,7 @@ rely on it for their safety.
 5. **Storage.** The database is encrypted with ChaCha20-Poly1305 (SQLite3
    Multiple Ciphers). The key is in the Android Keystore or iOS Keychain. Cloud
    backup is turned off on Android. The app refuses to start without the cipher.
+   With a passphrase, what people wrote is encrypted a second time. See "App lock".
 
 ## Invites replace the key server
 
@@ -120,6 +121,56 @@ service share one running messenger, because two would corrupt the ratchet state
 - While notifications are on, relays see the phone as connected around the clock.
 - The database stays open in memory for as long as the service runs.
 
+## App lock
+
+The lock protects stored messages from someone who has the phone, even if they
+know its PIN. It is off until the user sets a passphrase, and exists only on
+Android. The phone's fingerprint, face or PIN do not open it.
+
+**What it seals.** Messages, attachments, reactions, drafts and texts waiting to be
+sent are encrypted a second time inside the database. Opening them takes a private
+key that is itself encrypted with the passphrase. Locking wipes that key from the
+app and closes the open pages.
+
+**While locked.** Sealing takes only the public key (X25519 and ML-KEM-1024
+together), so messages still arrive and are sealed at once. Calls ring and can be
+answered. Notifications show the name of the chat. Texts waiting to be sent, and
+attachments, wait until the app is unlocked. Nothing counts as read, and no
+disappearing timer starts by reading.
+
+**Guessing.** The passphrase goes through Argon2id (32 MB, 2 passes) and then for
+about half a second through a key in the phone's security hardware that cannot be
+copied out. Guessing therefore has to happen on that phone, one try at a time.
+After five wrong tries the app also waits longer each time, but someone who
+controls the phone can skip that wait. A short or common passphrase stays weak.
+The app asks for at least 8 characters, and several random words are better.
+
+**Changes.** Each sealed item is tied to its place, so altering one or swapping two
+is noticed and shown as damaged.
+
+**When it locks.** A freshly started app is always locked. After that it locks once
+the user has been away for the chosen time, measured by a clock that ignores
+changes to the time setting, or at once with the lock button. Changing or removing
+the passphrase takes the current one. A change also replaces the keys, so an older
+copy of the database with the old passphrase does not open newer messages.
+
+What it cannot do:
+
+- A phone that can receive while locked has to keep the keys for receiving. These
+  are protected by the phone's own encryption, not by the passphrase. So are names,
+  group members, profile pictures, and who wrote when.
+- Someone who breaks the phone's own protection can therefore delete messages, add
+  false ones, receive new ones in the user's place and write in the user's name.
+  They cannot read what was already stored.
+- Someone who changes the app or the system on the phone can wait for the passphrase
+  to be typed. The keyboard app sees it too.
+- While the app is unlocked, its memory holds the keys and open messages. Android
+  gives no guarantee that memory is wiped completely after locking. For up to 30
+  minutes after a message arrives while locked, memory also holds the key to the
+  messages that arrived in that time.
+- **A forgotten passphrase cannot be reset.** The only way on is to erase
+  everything and start again.
+
 ## Who can see what
 
 | | Content | Your contacts | Your IP address | Timing and size |
@@ -146,5 +197,6 @@ service share one running messenger, because two would corrupt the ratchet state
 - Relays can drop or delay messages. Several relays and repeated sending reduce
   this but cannot rule it out.
 - Deleted and disappearing messages depend on the other app cooperating.
-- An unlocked or compromised phone exposes everything. There is no app lock yet.
+- A compromised phone exposes everything that is opened on it. Without a passphrase,
+  anyone who can unlock the phone can read all messages. See "App lock".
 - Losing the phone loses the identity and all messages.

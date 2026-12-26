@@ -5,6 +5,7 @@ import 'dart:typed_data';
 import 'package:camera/camera.dart';
 import 'package:flutter/material.dart';
 
+import '../lock.dart';
 import '../scan.dart';
 import 'theme.dart';
 
@@ -23,6 +24,9 @@ class _ScannerState extends State<Scanner> with WidgetsBindingObserver {
   CameraController? camera;
   bool failed = false;
   bool reading = false;
+  bool hidden = false;
+
+  /// Whether nobody is looking at the camera picture.
   bool away = false;
 
   /// Goes up on every start and stop, so a slow start can tell it is outdated.
@@ -32,12 +36,14 @@ class _ScannerState extends State<Scanner> with WidgetsBindingObserver {
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    lock.addListener(_follow);
     unawaited(_start());
   }
 
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
+    lock.removeListener(_follow);
     _stop();
     super.dispose();
   }
@@ -47,13 +53,17 @@ class _ScannerState extends State<Scanner> with WidgetsBindingObserver {
     // Not on "inactive": the question for camera access causes that too.
     if (state == AppLifecycleState.hidden ||
         state == AppLifecycleState.paused) {
-      if (away) return;
-      away = true;
-      setState(_stop);
-    } else if (state == AppLifecycleState.resumed && away) {
-      away = false;
-      unawaited(_start());
+      hidden = true;
+    } else if (state == AppLifecycleState.resumed) {
+      hidden = false;
     }
+    _follow();
+  }
+
+  void _follow() {
+    if (away == (hidden || lock.closed)) return;
+    away = !away;
+    away ? setState(_stop) : unawaited(_start());
   }
 
   void _stop() {

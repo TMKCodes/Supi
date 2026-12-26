@@ -1,5 +1,6 @@
 import 'package:burrow/core/models.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:sqlite3/sqlite3.dart' show SqliteException;
 
 import 'harness.dart';
 
@@ -128,5 +129,28 @@ void main() {
     expect(b.texts(a.engine.me), ['poof']);
     await b.engine.markRead(a.engine.me);
     await until(() => b.texts(a.engine.me).isEmpty, reason: 'recipient copy');
+  });
+
+  test('full storage stops a message, not the app', () async {
+    final relay = await startRelay();
+    final a = Device('Aino', [relay.url]);
+    final b = Device('Ben', [relay.url]);
+    await befriend(a, b);
+    final db = a.engine.db;
+    final pages = db.select('PRAGMA page_count').first.values.first as int;
+    db.execute('PRAGMA max_page_count = $pages');
+    final long = 'x' * 8000;
+    await expectLater(
+      () async {
+        for (var i = 0; i < 50; i++) {
+          await a.engine.sendText(b.engine.me, long);
+        }
+      }(),
+      throwsA(isA<SqliteException>().having((e) => e.resultCode, 'code', 13)),
+    );
+
+    db.execute('PRAGMA max_page_count = 1073741823');
+    await a.engine.sendText(b.engine.me, 'room again');
+    await until(() => b.texts(a.engine.me).contains('room again'));
   });
 }

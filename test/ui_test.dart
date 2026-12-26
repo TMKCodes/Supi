@@ -9,7 +9,9 @@ import 'package:burrow/core/invite.dart';
 import 'package:burrow/core/media.dart';
 import 'package:burrow/core/models.dart';
 import 'package:burrow/core/nostr.dart';
+import 'package:burrow/core/safe.dart';
 import 'package:burrow/core/store.dart';
+import 'package:burrow/lock.dart';
 import 'package:burrow/main.dart';
 import 'package:burrow/notify.dart';
 import 'package:burrow/platform.dart';
@@ -26,6 +28,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:image/image.dart' as img;
+import 'package:sqlite3/sqlite3.dart' show Database;
 
 import 'fake_line.dart';
 import 'harness.dart';
@@ -809,6 +812,206 @@ void main() {
       await a.goOffline();
       await b.goOffline();
     });
+  }, timeout: const Timeout(Duration(minutes: 2)));
+
+  testWidgets('app lock', (t) async {
+    final native = <(String, Object?)>[];
+    bool? tooLate = false;
+    t.binding.defaultBinaryMessenger.setMockMethodCallHandler(system, (
+      call,
+    ) async {
+      native.add((call.method, call.arguments));
+      return call.method == 'back' ? tooLate : null;
+    });
+    // In the order in which Android reports them.
+    void life(List<AppLifecycleState> states) {
+      for (final s in states) {
+        t.binding.handleAppLifecycleStateChanged(s);
+      }
+    }
+
+    const leave = [
+      AppLifecycleState.inactive,
+      AppLifecycleState.hidden,
+      AppLifecycleState.paused,
+    ];
+    const back = [
+      AppLifecycleState.hidden,
+      AppLifecycleState.inactive,
+      AppLifecycleState.resumed,
+    ];
+    Safe.memory = 64;
+    Safe.pause = (_) async {};
+    late Device b;
+    late String relay;
+    final dir = Directory.systemTemp.createTempSync('burrow_root');
+    final key = randomBytes(32);
+    Future<Database> open() async => openEncrypted('${dir.path}/db', key);
+    await go(t, () async {
+      relay = (await startRelay()).url;
+      b = Device('Ben', [relay]);
+    });
+    lock.supported = true;
+    addTearDown(() => lock.supported = false);
+    life([AppLifecycleState.resumed]);
+    session.relays = [relay];
+    session.engine = null;
+    t.view.physicalSize = const Size(780, 1688);
+    t.view.devicePixelRatio = 2;
+    addTearDown(t.view.reset);
+    await go(t, () => session.load(open: open));
+    session.create('Aino');
+    final a = session.engine!;
+    final ab = b.engine.me, ba = a.me;
+    await go(t, () async {
+      await b.engine.acceptInvite(Invite.parse(await a.createInvite()));
+      await until(() => a.isQuantumSafe(ab) && b.engine.isQuantumSafe(ba));
+      await b.engine.sendText(ba, 'an old secret');
+      await until(() => a.chat(ab)!.unread == 1);
+    });
+    await t.pumpWidget(const Root());
+    await settle(t);
+    expect(find.byTooltip('Lock now'), findsNothing);
+
+    // Setting a passphrase.
+    await t.tap(find.byTooltip('Settings'));
+    await settle(t);
+    await t.tap(find.text('App lock'));
+    await settle(t);
+    await t.enterText(find.byType(TextField).at(0), 'short');
+    await t.enterText(find.byType(TextField).at(1), 'shorter');
+    await t.tap(find.text('Save'));
+    await settle(t);
+    expect(find.textContaining('at least 8'), findsOneWidget);
+    expect(find.textContaining('not the same'), findsOneWidget);
+    await shoot(t, '60-lock-set');
+    await t.enterText(find.byType(TextField).at(0), 'correct horse');
+    await t.enterText(find.byType(TextField).at(1), 'correct horse');
+    await t.tap(find.text('Save'));
+    await go(t, () => until(() => lock.on));
+    await settle(t);
+    expect(find.text('After 5 minutes away'), findsOneWidget);
+    await t.tap(find.text('App lock'));
+    await settle(t);
+    await t.tap(find.text('After 1 minute away'));
+    await settle(t);
+    expect(a.db.get('lockAfter'), '60');
+    await shoot(t, '61-lock-settings');
+
+    // A short absence hides the page and shows it again.
+    life(leave);
+    await t.pump();
+    expect(native.last, ('leave', 60000));
+    expect(lock.closed, isTrue);
+    life(back);
+    await settle(t);
+    expect(lock.closed, isFalse);
+    expect(find.text('Lock now'), findsOneWidget);
+
+    // A chat is open, with something half written, when the time is up.
+    notifier.open(ab);
+    await settle(t);
+    expect(find.text('an old secret'), findsOneWidget);
+    await t.enterText(find.byType(TextField), 'half written');
+    life(leave);
+    lock.now();
+    await t.pump();
+    expect(a.safe.locked, isTrue);
+    expect(find.byType(ChatPage, skipOffstage: false), findsNothing);
+    life(back);
+    await settle(t);
+    expect(find.text('Supi is locked'), findsOneWidget);
+    expect(find.textContaining('secret', skipOffstage: false), findsNothing);
+    await shoot(t, '62-locked');
+
+    // What arrives meanwhile is neither shown nor counted as read. A tapped
+    // notification waits for the passphrase.
+    await go(t, () async {
+      await b.engine.sendText(ba, 'are you there');
+      await until(() => a.chat(ab)!.unread == 1);
+    });
+    notifier.open(ab);
+    await settle(t);
+    expect(find.byType(ChatPage), findsNothing);
+
+    // A call can be taken, and does not open anything.
+    final bens = Calls(
+      supported: false,
+      open: () async => FakeLine(),
+      microphone: FakeLine.hold,
+    );
+    calls.replaceSound(() async => FakeLine(), FakeLine.hold);
+    bens.attach(b.engine);
+    await go(t, () async {
+      await bens.start(ba);
+      await until(() => calls.current?.stage == CallStage.incoming);
+    });
+    await settle(t);
+    expect(find.text('Ben'), findsWidgets);
+    await shoot(t, '63-locked-call');
+    await t.tap(find.text('Answer'));
+    await settle(t);
+    await calls.show(false);
+    await settle(t);
+    expect(find.text('Supi is locked'), findsOneWidget);
+    expect(find.byType(ChatPage), findsNothing);
+    await go(t, bens.hangUp);
+    await go(t, () => until(() => calls.current == null));
+
+    await t.enterText(find.byType(TextField), 'wrong');
+    await t.pump();
+    await t.tap(find.text('Unlock'));
+    await go(t, () => until(() => a.db.get('safe.tries') == '1'));
+    await settle(t);
+    expect(find.text('That is not the passphrase.'), findsOneWidget);
+    await shoot(t, '64-wrong');
+    await t.enterText(find.byType(TextField), 'correct horse');
+    await t.pump();
+    await t.tap(find.text('Unlock'));
+    await go(t, () => until(() => !lock.locked));
+    await settle(t);
+    expect(find.text('are you there'), findsOneWidget);
+    expect(find.text('half written'), findsOneWidget);
+    expect(a.chat(ab)!.unread, 0);
+
+    // Coming back too late, or without knowing how late.
+    for (final answer in [true, null]) {
+      tooLate = answer;
+      life([...leave, ...back]);
+      await settle(t);
+      expect(lock.locked, isTrue);
+      await go(t, () async => expect(await lock.unlock('correct horse'), true));
+      await settle(t);
+    }
+    // Leaving again before the answer would make a long absence look short.
+    tooLate = false;
+    life([...leave, ...back, ...leave, ...back]);
+    await settle(t);
+    expect(lock.locked, isTrue);
+    await go(t, () => lock.unlock('correct horse'));
+    await settle(t);
+    await shoot(t, '65-home-with-lock');
+    await t.tap(find.byTooltip('Lock now'));
+    await settle(t);
+    expect(find.text('Supi is locked'), findsOneWidget);
+
+    // Large letters and a small screen.
+    t.platformDispatcher.textScaleFactorTestValue = 2;
+    t.view.physicalSize = const Size(640, 1136);
+    await settle(t);
+    await shoot(t, '66-locked-large');
+    t.platformDispatcher.clearAllTestValues();
+
+    await t.pumpWidget(const SizedBox());
+    lock.attach(null);
+    notifier.detach();
+    await go(t, () async {
+      await calls.detach();
+      await bens.detach();
+      await a.close();
+      await b.goOffline();
+    });
+    dir.deleteSync(recursive: true);
   }, timeout: const Timeout(Duration(minutes: 2)));
 
   testWidgets('calls', (t) async {

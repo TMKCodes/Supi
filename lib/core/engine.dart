@@ -14,6 +14,7 @@ import 'models.dart';
 import 'nostr.dart';
 import 'quantum.dart';
 import 'relay_pool.dart';
+import 'safe.dart';
 import 'store.dart';
 
 typedef Json = Map<String, dynamic>;
@@ -23,7 +24,7 @@ typedef Json = Map<String, dynamic>;
 /// Every state change happens inside a database transaction guarded by [_tx],
 /// so a crash can never separate a ratchet step from the message it decrypted.
 class Engine {
-  Engine._(this.db) : _signal = SqlSignalStore(db) {
+  Engine._(this.db) : _signal = SqlSignalStore(db), safe = Safe(db) {
     me = SqlSignalStore.idOf(_signal.identityPublic);
     pool = RelayPool(
       onEvents: _onEvents,
@@ -64,6 +65,10 @@ class Engine {
 
   final Database db;
   final SqlSignalStore _signal;
+
+  /// Holds what people wrote. While it is locked, messages are still received
+  /// and put away, but nothing can be read.
+  final Safe safe;
   late final RelayPool pool;
 
   /// This user's identity key.
@@ -145,12 +150,37 @@ class Engine {
     await _changes.close();
     await _incoming.close();
     await _calls.close();
+    safe.dropPen();
     db.close();
   }
 
   void _notify() {
     if (!_closed) _changes.add(null);
   }
+
+  // --- locking -------------------------------------------------------------
+
+  /// Forgets the key to everything people wrote. Receiving goes on.
+  void lock() {
+    safe.lock();
+    _notify();
+  }
+
+  /// False if the passphrase is wrong.
+  Future<bool> unlock(String passphrase) async {
+    if (!await safe.unlock(passphrase)) return false;
+    final fresh = <Message>[];
+    if (await _tx(() => _replayHeld(fresh))) _listen();
+    fresh.forEach(_incoming.add);
+    _pumpSoon();
+    _uploadSoon();
+    _collectSoon();
+    return true;
+  }
+
+  /// Null removes the passphrase. Only possible while unlocked.
+  Future<void> setPassphrase(String? passphrase) =>
+      safe.setPassphrase(passphrase, _tx);
 
   Future<T> _tx<T>(FutureOr<T> Function() body) {
     final result = _lock.then((_) async {
@@ -161,8 +191,10 @@ class Engine {
         db.execute('COMMIT');
         return r;
       } catch (_) {
-        db.execute('ROLLBACK');
+        // SQLite has already done so by itself if the phone's storage is full.
+        if (!db.autocommit) db.execute('ROLLBACK');
         _pictures.clear();
+        safe.dropPen();
         rethrow;
       }
     });
@@ -361,7 +393,7 @@ class Engine {
       [chat],
     )) {
       (reactions[r['msg'] as String] ??= {})[r['sender'] as String] =
-          r['emoji'] as String;
+          _text('emoji ${r['msg']} ${r['sender']}', r['emoji']) ?? '';
     }
     return [
       for (final r in db.select(
@@ -379,50 +411,83 @@ class Engine {
     return r == null ? null : _message(r, const {});
   }
 
-  Message _message(Row r, Map<String, String> reactions) => Message(
-    id: r['id'] as String,
-    chat: r['chat'] as String,
-    sender: r['sender'] as String,
-    kind: r['kind'] as String,
-    body: r['body'] as String,
-    at: DateTime.fromMillisecondsSinceEpoch(r['at'] as int),
-    status: Delivery.values[r['status'] as int],
-    replyTo: r['reply_to'] as String?,
-    expires: r['expires'] == null
-        ? null
-        : DateTime.fromMillisecondsSinceEpoch(r['expires'] as int),
-    reactions: reactions,
-    media: r['kind'] == 'media' ? _media(r['id'] as String) : null,
-  );
+  Message _message(Row r, Map<String, String> reactions) {
+    final media = r['kind'] == 'media' ? _media(r['id'] as String) : null;
+    // Its description was damaged or changed.
+    final broken = r['kind'] == 'media' && media == null && !safe.locked;
+    return Message(
+      id: r['id'] as String,
+      chat: r['chat'] as String,
+      sender: r['sender'] as String,
+      kind: broken ? 'text' : r['kind'] as String,
+      body: broken ? _damaged : _body(r),
+      at: DateTime.fromMillisecondsSinceEpoch(r['at'] as int),
+      status: Delivery.values[r['status'] as int],
+      replyTo: r['reply_to'] as String?,
+      expires: r['expires'] == null
+          ? null
+          : DateTime.fromMillisecondsSinceEpoch(r['expires'] as int),
+      reactions: reactions,
+      media: media,
+    );
+  }
 
+  static const _damaged = 'This message was damaged or changed on this phone.';
+
+  String _body(Row r) =>
+      _text('body ${r['id']}', r['body'], damaged: _damaged) ?? '';
+
+  /// Like the safe, but calm about what somebody tampered with.
+  String? _text(String what, Object? sealed, {String? damaged}) {
+    try {
+      return safe.openText(what, sealed);
+    } on FormatException {
+      return damaged;
+    }
+  }
+
+  /// Null if there is none, or while locked.
   Media? _media(String msg) {
     final r = db.select('SELECT info, state FROM media WHERE msg = ?', [
       msg,
     ]).firstOrNull;
-    return r == null
+    final info = r == null ? null : _text('info $msg', r['info']);
+    return info == null
         ? null
         : Media.fromJson(
-            jsonDecode(r['info'] as String) as Json,
-            state: MediaState.values[r['state'] as int],
+            jsonDecode(info) as Json,
+            state: MediaState.values[r!['state'] as int],
           );
   }
 
   /// The attachment itself, or null while it has not been collected.
-  Uint8List? mediaBytes(String msg) =>
-      db.select('SELECT data FROM media WHERE msg = ?', [
-            msg,
-          ]).firstOrNull?['data']
-          as Uint8List?;
+  Uint8List? mediaBytes(String msg) {
+    try {
+      return safe.openBlob(
+        'data $msg',
+        db.select('SELECT data FROM media WHERE msg = ?', [
+          msg,
+        ]).firstOrNull?['data'],
+      );
+    } on FormatException {
+      return null;
+    }
+  }
 
   String draft(String chat) =>
-      db.select('SELECT draft FROM chats WHERE id = ?', [
-            chat,
-          ]).firstOrNull?['draft']
-          as String? ??
+      _text(
+        'draft $chat',
+        db.select('SELECT draft FROM chats WHERE id = ?', [
+          chat,
+        ]).firstOrNull?['draft'],
+      ) ??
       '';
 
   Future<void> setDraft(String chat, String text) => _tx(
-    () => db.execute('UPDATE chats SET draft = ? WHERE id = ?', [text, chat]),
+    () => db.execute('UPDATE chats SET draft = ? WHERE id = ?', [
+      text.isEmpty ? '' : safe.sealText('draft $chat', text),
+      chat,
+    ]),
   );
 
   // --- contacts ------------------------------------------------------------
@@ -715,11 +780,11 @@ class Engine {
         'INSERT INTO media(msg, info, hashes, box, sym, data, state) VALUES(?,?,?,?,?,?,?)',
         [
           id,
-          jsonEncode(media.toJson()),
+          safe.sealText('info $id', jsonEncode(media.toJson())),
           hashes,
           box.pub,
-          sym,
-          data,
+          safe.seal('sym $id', sym),
+          safe.seal('data $id', data),
           MediaState.ready.index,
         ],
       );
@@ -754,7 +819,7 @@ class Engine {
         chat,
         me,
         kind,
-        body,
+        safe.sealText('body $id', body),
         replyTo,
         at,
         timer,
@@ -808,7 +873,11 @@ class Engine {
       sender,
     ]);
     if (emoji != null) {
-      db.execute('INSERT INTO reactions VALUES(?,?,?)', [msg, sender, emoji]);
+      db.execute('INSERT INTO reactions VALUES(?,?,?)', [
+        msg,
+        sender,
+        safe.sealText('emoji $msg $sender', emoji),
+      ]);
     }
   }
 
@@ -971,9 +1040,9 @@ class Engine {
       if (s.step == CallStep.end) {
         db.execute(
           'DELETE FROM outbox WHERE contact = ? AND sealed IS NULL '
-          "AND json_extract(payload, '\$.t') = 'call' "
+          "AND CASE WHEN closed = 1 THEN 0 ELSE json_extract(payload, '\$.t') = 'call' "
           "AND (json_extract(payload, '\$.call') = ? "
-          "OR json_extract(payload, '\$.g') = ?)",
+          "OR json_extract(payload, '\$.g') = ?) END",
           [s.contact, s.call, s.group],
         );
       }
@@ -1004,7 +1073,7 @@ class Engine {
         id,
         chat,
         missedFrom ?? '',
-        text,
+        safe.sealText('body $id', text),
         _now,
         missed ? 1 : 0,
         timer,
@@ -1015,11 +1084,14 @@ class Engine {
     return id;
   }
 
-  void _note(String chat, String text) => db.execute(
-    'INSERT INTO messages(id, chat, sender, kind, body, at, status) '
-    "VALUES(?,?,'','note',?,?,3)",
-    [_newId(), chat, text, _now],
-  );
+  void _note(String chat, String text) {
+    final id = _newId();
+    db.execute(
+      'INSERT INTO messages(id, chat, sender, kind, body, at, status) '
+      "VALUES(?,?,'','note',?,?,3)",
+      [id, chat, safe.sealText('body $id', text), _now],
+    );
+  }
 
   void _noteGroupChange(Group before, Group after) {
     if (before.name != after.name) {
@@ -1059,15 +1131,19 @@ class Engine {
         [contact, _groupName(contact)],
       );
     }
+    final own = pid ?? _newId();
+    final type = payload['t'] as String;
+    final text = jsonEncode(payload);
     db.execute(
-      'INSERT INTO outbox(contact, pid, payload, msg, ack, early, due, created) VALUES(?,?,?,?,?,?,?,?)',
+      'INSERT INTO outbox(contact, pid, payload, closed, msg, ack, early, due, created) VALUES(?,?,?,?,?,?,?,?,?)',
       [
         contact,
-        pid ?? _newId(),
-        jsonEncode(payload),
+        own,
+        isPrivate(type) ? safe.sealText('out $contact $own', text) : text,
+        isPrivate(type) ? 1 : 0,
         msg,
         ack ? 1 : 0,
-        _earlyTypes.contains(payload['t']) ? 1 : 0,
+        _earlyTypes.contains(type) ? 1 : 0,
         held
             ? heldDue
             : first
@@ -1159,7 +1235,12 @@ class Engine {
     if (c == null || c['send_box'] == null || row == null) return null;
     var sealed = row['sealed'] as String?;
     if (sealed == null) {
-      final payload = jsonDecode(row['payload'] as String) as Json;
+      final text = row['closed'] == 0
+          ? row['payload'] as String
+          : safe.openText('out $id ${row['pid']}', row['payload']);
+      // Locked just now.
+      if (text == null) return null;
+      final payload = jsonDecode(text) as Json;
       payload['i'] = row['pid'];
       final m = await SessionCipher.fromStore(
         _signal,
@@ -1237,8 +1318,12 @@ class Engine {
   static const _earlyTypes = {'hello', 'ack', 'ask'};
 
   /// Everything else waits until the layer exists.
-  static const _canGo =
-      '(o.early = 1 OR EXISTS(SELECT 1 FROM epochs e WHERE e.contact = o.contact))';
+  ///
+  /// While locked, what somebody wrote waits as well, unless it was already
+  /// encrypted for its way.
+  String get _canGo =>
+      '(o.early = 1 OR EXISTS(SELECT 1 FROM epochs e WHERE e.contact = o.contact))'
+      '${safe.locked ? ' AND (o.closed = 0 OR o.sealed IS NOT NULL)' : ''}';
 
   /// Keys are replaced this often, so that one stolen from a phone opens only
   /// a limited part of what somebody may have recorded.
@@ -1427,6 +1512,8 @@ class Engine {
   /// that receiving one never makes a phone contact a relay chosen by somebody
   /// else. Returns whether something is left to try again.
   Future<bool> _uploadAll() async {
+    // Unlocking tries again.
+    if (safe.locked) return false;
     final rows = db.select(
       'SELECT DISTINCT o.msg FROM outbox o JOIN contacts c ON c.id = o.contact '
       'WHERE o.due = ? AND c.send_box IS NOT NULL ORDER BY o.id',
@@ -1445,9 +1532,10 @@ class Engine {
       msg,
     ]).firstOrNull;
     if (m == null) return true;
-    final data = m['data'] as Uint8List;
+    final data = safe.openBlob('data $msg', m['data']);
+    final sym = safe.openBlob('sym $msg', m['sym']);
+    if (data == null || sym == null) return false;
     final box = m['box'] as String;
-    final sym = m['sym'] as Uint8List;
     final waiting = <String, List<String>>{};
     for (final c in db.select(
       'SELECT c.id, c.relays FROM outbox o JOIN contacts c ON c.id = o.contact '
@@ -1483,7 +1571,11 @@ class Engine {
             done++;
             final kept = await _tx(() {
               // The message may have been deleted meanwhile.
-              if (_media(msg) == null) return false;
+              if (db.select('SELECT 1 FROM media WHERE msg = ?', [
+                msg,
+              ]).isEmpty) {
+                return false;
+              }
               db.execute('INSERT OR REPLACE INTO uploads VALUES(?,?,?)', [
                 msg,
                 url,
@@ -1518,6 +1610,7 @@ class Engine {
 
   /// Collects attachments that have been announced but not fetched yet.
   Future<bool> _collectAll() async {
+    if (safe.locked) return false;
     final rows = db.select(
       'SELECT m.msg FROM media m JOIN messages x ON x.id = m.msg '
       'WHERE m.state = ? ORDER BY m.tries, x.at DESC',
@@ -1538,10 +1631,12 @@ class Engine {
       [msg],
     ).firstOrNull;
     if (m == null) return true;
-    final media = _media(msg)!;
+    final media = _media(msg);
+    final priv = safe.openText('box_priv $msg', m['box_priv']);
+    final sym = safe.openBlob('sym $msg', m['sym']);
+    if (media == null || priv == null || sym == null) return false;
     final hashes = m['hashes'] as Uint8List;
-    final box = NostrKey(m['box_priv'] as String, m['box'] as String);
-    final sym = m['sym'] as Uint8List;
+    final box = NostrKey(priv, m['box'] as String);
     final count = pieceCount(media.size);
     final parts = <int, Uint8List>{};
     var asked = 0;
@@ -1564,7 +1659,7 @@ class Engine {
         () => db.execute(
           'UPDATE media SET data = ?, state = ?, box_priv = NULL WHERE msg = ?',
           [
-            good ? data : null,
+            good ? safe.seal('data $msg', data) : null,
             (good ? MediaState.ready : MediaState.gone).index,
             msg,
           ],
@@ -1609,11 +1704,11 @@ class Engine {
       'INSERT INTO media(msg, info, hashes, box, box_priv, sym, state) VALUES(?,?,?,?,?,?,?)',
       [
         msg,
-        jsonEncode(media.toJson()),
+        safe.sealText('info $msg', jsonEncode(media.toJson())),
         hashes,
         NostrKey.fromPrivate(key).pub,
-        key,
-        sym,
+        safe.sealText('box_priv $msg', key),
+        safe.seal('sym $msg', sym),
         MediaState.loading.index,
       ],
     );
@@ -1805,7 +1900,7 @@ class Engine {
         if ((n as int) < 200) {
           db.execute(
             'INSERT INTO held(grp, contact, payload, at) VALUES(?,?,?,?)',
-            [gid, from, jsonEncode(p), _now],
+            [gid, from, safe.sealText('held $from', jsonEncode(p)), _now],
           );
         }
         return false;
@@ -1900,7 +1995,7 @@ class Engine {
             chat,
             from,
             media == null ? 'text' : 'media',
-            body,
+            safe.sealText('body $id', body),
             p['re'] as String?,
             min(p['at'] as int, _now),
             _timer(p['timer'] ?? 0),
@@ -2062,17 +2157,33 @@ class Engine {
       _queue(from, {'t': 'intro', 'g': gid, 'to': m, 'invite': code});
       changed = true;
     }
+    return await _replay(gid, fresh) || changed;
+  }
+
+  /// Applies what arrived for a group before it was known. That cannot be read
+  /// while locked, so it then waits until the app is unlocked.
+  Future<bool> _replay(String gid, List<Message> fresh) async {
+    if (safe.locked) return false;
+    var changed = false;
     final held = db.select('SELECT * FROM held WHERE grp = ? ORDER BY id', [
       gid,
     ]);
     db.execute('DELETE FROM held WHERE grp = ?', [gid]);
     for (final h in held) {
-      final again = await _apply(
-        h['contact'] as String,
-        jsonDecode(h['payload'] as String) as Json,
-        fresh,
-      );
+      final from = h['contact'] as String;
+      final text = safe.openText('held $from', h['payload'])!;
+      final again = await _apply(from, jsonDecode(text) as Json, fresh);
       changed = changed || again;
+    }
+    return changed;
+  }
+
+  Future<bool> _replayHeld(List<Message> fresh) async {
+    var changed = false;
+    for (final r in db.select(
+      'SELECT DISTINCT grp FROM held WHERE grp IN (SELECT id FROM groups)',
+    )) {
+      if (await _replay(r['grp'] as String, fresh)) changed = true;
     }
     return changed;
   }

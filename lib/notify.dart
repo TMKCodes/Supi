@@ -6,6 +6,7 @@ import 'package:flutter/widgets.dart';
 import 'call.dart';
 import 'core/engine.dart';
 import 'core/models.dart';
+import 'lock.dart';
 import 'platform.dart';
 
 /// Tells the user about messages while the app is not on screen. The message
@@ -43,6 +44,8 @@ class Notifier extends ChangeNotifier {
       switch (call.method) {
         case 'wake':
           _engine?.wake();
+        case 'lock':
+          lock.now();
         case 'open':
           await _takeChat();
         case 'answer':
@@ -91,7 +94,9 @@ class Notifier extends ChangeNotifier {
   Future<void> _announce(Message m) async {
     final id = m.chat;
     final chat = _engine?.chat(id);
-    if (!on || _onScreen || chat == null || chat.unread == 0) return;
+    // Nobody can see the chats behind the lock.
+    final seen = _onScreen && !lock.closed;
+    if (!on || seen || chat == null || chat.unread == 0) return;
     _posted.add(id);
     await system.invokeMethod<void>('post', {
       'id': id,

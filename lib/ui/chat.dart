@@ -6,6 +6,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import '../call.dart';
+import '../lock.dart';
 import '../core/engine.dart';
 import '../core/media.dart';
 import '../core/models.dart';
@@ -43,6 +44,7 @@ class _ChatPageState extends State<ChatPage> with WidgetsBindingObserver {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     calls.addListener(_calling);
+    lock.addListener(_read);
     // The keyboard and the emoji take turns in the same place.
     focus.addListener(() {
       if (focus.hasFocus && emoji) setState(() => emoji = false);
@@ -67,7 +69,10 @@ class _ChatPageState extends State<ChatPage> with WidgetsBindingObserver {
 
   /// Only counts as read while the chat is actually on screen.
   void _read() {
-    if (mounted && visible && (ModalRoute.of(context)?.isCurrent ?? false)) {
+    if (mounted &&
+        visible &&
+        !lock.closed &&
+        (ModalRoute.of(context)?.isCurrent ?? false)) {
       unawaited(engine.markRead(widget.id));
     }
   }
@@ -90,6 +95,7 @@ class _ChatPageState extends State<ChatPage> with WidgetsBindingObserver {
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     calls.removeListener(_calling);
+    lock.removeListener(_read);
     unawaited(sub?.cancel());
     unawaited(engine.setDraft(widget.id, input.text).catchError((_) {}));
     unawaited(note.cancel());

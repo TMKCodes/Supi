@@ -5,6 +5,7 @@ import 'package:burrow/core/invite.dart';
 import 'package:burrow/core/mini_relay.dart';
 import 'package:burrow/core/models.dart';
 import 'package:burrow/core/nostr.dart';
+import 'package:burrow/core/safe.dart';
 import 'package:burrow/core/store.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:sqlite3/sqlite3.dart' show Database;
@@ -81,4 +82,50 @@ Future<void> befriend(Device a, Device b) async {
         b.engine.isQuantumSafe(a.engine.me),
     reason: 'keys are exchanged',
   );
+}
+
+/// Takes the database back to version 4, before what people wrote was sealed.
+void unseal(Database db) {
+  final s = Safe(db);
+  for (final r in db.select('SELECT id, body FROM messages')) {
+    db.execute('UPDATE messages SET body = ? WHERE id = ?', [
+      s.openText('body ${r['id']}', r['body']),
+      r['id'],
+    ]);
+  }
+  for (final r in db.select('SELECT id, draft FROM chats')) {
+    db.execute('UPDATE chats SET draft = ? WHERE id = ?', [
+      s.openText('draft ${r['id']}', r['draft']),
+      r['id'],
+    ]);
+  }
+  for (final r in db.select('SELECT * FROM reactions')) {
+    db.execute('UPDATE reactions SET emoji = ? WHERE msg = ? AND sender = ?', [
+      s.openText('emoji ${r['msg']} ${r['sender']}', r['emoji']),
+      r['msg'],
+      r['sender'],
+    ]);
+  }
+  for (final r in db.select('SELECT * FROM media')) {
+    final m = r['msg'];
+    db.execute(
+      'UPDATE media SET info = ?, data = ?, sym = ?, box_priv = ? WHERE msg = ?',
+      [
+        s.openText('info $m', r['info']),
+        s.openBlob('data $m', r['data']),
+        s.openBlob('sym $m', r['sym']),
+        r['box_priv'] == null ? null : s.openText('box_priv $m', r['box_priv']),
+        m,
+      ],
+    );
+  }
+  for (final r in db.select('SELECT * FROM outbox WHERE closed = 1')) {
+    db.execute('UPDATE outbox SET payload = ? WHERE id = ?', [
+      s.openText('out ${r['contact']} ${r['pid']}', r['payload']),
+      r['id'],
+    ]);
+  }
+  db.execute('ALTER TABLE outbox DROP COLUMN closed');
+  db.execute("DROP TABLE pens; DELETE FROM kv WHERE k LIKE 'safe.%'");
+  db.execute('PRAGMA user_version = 4');
 }

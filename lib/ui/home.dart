@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import '../core/engine.dart';
 import '../core/models.dart';
 import '../core/store.dart';
+import '../lock.dart';
 import '../notify.dart';
 import 'chat.dart';
 import 'common.dart';
@@ -24,6 +25,16 @@ class HomePage extends StatelessWidget {
           toolbarHeight: 72,
           title: Text('Chats', style: context.type.headlineMedium),
           actions: [
+            ListenableBuilder(
+              listenable: lock,
+              builder: (_, _) => lock.on
+                  ? IconButton(
+                      tooltip: 'Lock now',
+                      icon: const Icon(Icons.lock_outline),
+                      onPressed: lock.now,
+                    )
+                  : const SizedBox(),
+            ),
             IconButton(
               tooltip: 'Settings',
               icon: const Icon(Icons.settings_outlined),

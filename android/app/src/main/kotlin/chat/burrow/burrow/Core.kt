@@ -102,6 +102,11 @@ object Core {
                 result.success(null)
             }
             "status" -> result.success(status(app))
+            "leave" -> {
+                Lock.leave(app, (call.arguments as Number).toLong())
+                result.success(null)
+            }
+            "back" -> result.success(Lock.back(app))
             "enable" -> askPermission(33, Manifest.permission.POST_NOTIFICATIONS) {
                 if (manager(app).areNotificationsEnabled()) {
                     preferences(app).edit().putBoolean("on", true).apply()
@@ -153,6 +158,7 @@ object Core {
             }
             "headset" -> askForHeadset(app) { result.success(null) }
             else -> {
+                if (Chip.handle(call, result)) return
                 if (CallPhone.handle(app, call)) result.success(null) else result.notImplemented()
             }
         }

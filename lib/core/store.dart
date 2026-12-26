@@ -6,6 +6,7 @@ import 'package:sqlite3/sqlite3.dart';
 
 import 'media.dart';
 import 'nostr.dart';
+import 'safe.dart';
 
 /// Opens the encrypted database. [key] is 32 random bytes held by the
 /// platform keystore.
@@ -36,6 +37,7 @@ void _migrate(Database db) {
   if (db.userVersion < 2) _addMedia(db);
   if (db.userVersion < 3) _addPictures(db);
   if (db.userVersion < 4) _addQuantum(db);
+  if (db.userVersion < 5) _addSafe(db);
 }
 
 void _createTables(Database db) {
@@ -162,6 +164,83 @@ void _addQuantum(Database db) {
   }
   db.execute('PRAGMA user_version = 4; COMMIT;');
 }
+
+/// Seals everything that people wrote or sent, see safe.dart.
+void _addSafe(Database db) {
+  final (pub, priv) = Safe.generate();
+  db.execute('''
+    BEGIN;
+    CREATE TABLE pens(id BLOB PRIMARY KEY, box BLOB NOT NULL);
+    -- Whether the payload is sealed. Rows that only keep things running are not,
+    -- so that they can be sent while the app is locked.
+    ALTER TABLE outbox ADD COLUMN closed INTEGER NOT NULL DEFAULT 0;
+  ''');
+  try {
+    db.put('safe.pub', base64.encode(pub));
+    db.put('safe.key', base64.encode(priv));
+    final safe = Safe(db);
+    void each(String table, String id, String column, String name) {
+      final ids = db.select(
+        "SELECT $id FROM $table WHERE $column IS NOT NULL AND $column != ''",
+      );
+      for (final r in ids) {
+        final v = db.select('SELECT $column FROM $table WHERE $id = ?', [
+          r[id],
+        ]).first[column];
+        final plain = v is Uint8List ? v : utf8.encode(v as String);
+        db.execute('UPDATE $table SET $column = ? WHERE $id = ?', [
+          safe.seal('$name ${r[id]}', plain),
+          r[id],
+        ]);
+      }
+    }
+
+    each('messages', 'id', 'body', 'body');
+    each('chats', 'id', 'draft', 'draft');
+    for (final c in ['info', 'data', 'sym', 'box_priv']) {
+      each('media', 'msg', c, c);
+    }
+    for (final r in db.select('SELECT * FROM reactions')) {
+      db.execute(
+        'UPDATE reactions SET emoji = ? WHERE msg = ? AND sender = ?',
+        [
+          safe.sealText(
+            'emoji ${r['msg']} ${r['sender']}',
+            r['emoji'] as String,
+          ),
+          r['msg'],
+          r['sender'],
+        ],
+      );
+    }
+    for (final r in db.select('SELECT * FROM held')) {
+      db.execute('UPDATE held SET payload = ? WHERE id = ?', [
+        safe.sealText('held ${r['contact']}', r['payload'] as String),
+        r['id'],
+      ]);
+    }
+    for (final r in db.select('SELECT id, contact, pid, payload FROM outbox')) {
+      final type = (jsonDecode(r['payload'] as String) as Map)['t'];
+      if (!isPrivate(type as String)) continue;
+      db.execute('UPDATE outbox SET closed = 1, payload = ? WHERE id = ?', [
+        safe.sealText(
+          'out ${r['contact']} ${r['pid']}',
+          r['payload'] as String,
+        ),
+        r['id'],
+      ]);
+    }
+    db.execute('PRAGMA user_version = 5; COMMIT;');
+  } catch (_) {
+    if (!db.autocommit) db.execute('ROLLBACK');
+    rethrow;
+  }
+  // The log could still hold what was not sealed.
+  db.execute('PRAGMA wal_checkpoint(TRUNCATE)');
+}
+
+/// Whether an outgoing payload of this type says what somebody wrote.
+bool isPrivate(String type) => type == 'msg' || type == 'react';
 
 /// When outbox rows that wait for their attachment are due.
 const heldDue = 1 << 52;

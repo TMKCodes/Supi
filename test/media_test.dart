@@ -292,10 +292,17 @@ void main() {
       ),
       photo,
     );
-    a.engine.db.execute(
-      "UPDATE outbox SET payload = json_set(payload, '\$.media.w', 20) WHERE msg = ?",
-      [id],
-    );
+    final what = 'out ${b.engine.me} $id';
+    final row = a.engine.db.select('SELECT payload FROM outbox WHERE msg = ?', [
+      id,
+    ]).single;
+    final payload =
+        jsonDecode(a.engine.safe.openText(what, row['payload'])!) as Map;
+    (payload['media'] as Map)['w'] = 20;
+    a.engine.db.execute('UPDATE outbox SET payload = ? WHERE msg = ?', [
+      a.engine.safe.sealText(what, jsonEncode(payload)),
+      id,
+    ]);
     await a.engine.close();
     a.comeOnline();
     await until(() => b.newest(a.engine.me)?.media?.state == MediaState.gone);
@@ -323,7 +330,9 @@ void main() {
     // Take the database back to how the first version left it.
     final db = sqlite3.open(b.path)
       ..execute("PRAGMA cipher = 'chacha20'")
-      ..execute("PRAGMA key = \"raw:${toHex(b.key)}\"")
+      ..execute("PRAGMA key = \"raw:${toHex(b.key)}\"");
+    unseal(db);
+    db
       ..execute('DROP TABLE epochs')
       ..execute('DROP TABLE asks')
       ..execute('ALTER TABLE outbox DROP COLUMN early')
