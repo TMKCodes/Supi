@@ -8,6 +8,8 @@ import '../core/engine.dart';
 import '../core/media.dart';
 import '../core/models.dart';
 import '../film.dart';
+import '../lock.dart';
+import '../platform.dart';
 import 'common.dart';
 import 'media.dart';
 import 'theme.dart';
@@ -210,7 +212,7 @@ class _FilmPageState extends State<FilmPage> {
       foregroundColor: Colors.white,
       actions: [
         IconButton(
-          tooltip: 'Save to phone',
+          tooltip: 'Save to $device',
           onPressed: () => saveAttachment(context, widget.message),
           icon: const Icon(Icons.download_outlined),
         ),
@@ -252,6 +254,7 @@ class _FilmViewState extends State<FilmView> {
   Future<void> _start() async {
     VideoPlayerController? f;
     try {
+      if (!Film.plays) throw UnsupportedError('no player');
       f = await widget.open();
       if (!mounted) return await f.dispose();
       film = f..addListener(_changed);
@@ -263,7 +266,10 @@ class _FilmViewState extends State<FilmView> {
   }
 
   void _changed() {
-    if (mounted) setState(() => failed |= film!.value.hasError);
+    if (!mounted) return;
+    // Watching counts as being there.
+    if (film!.value.isPlaying) lock.active();
+    setState(() => failed |= film!.value.hasError);
   }
 
   @override
@@ -285,7 +291,10 @@ class _FilmViewState extends State<FilmView> {
     if (failed) {
       return Center(
         child: Text(
-          'This video cannot be played.',
+          Film.plays
+              ? 'This video cannot be played.'
+              : 'Supi cannot play videos on Linux yet. Save it to watch it.',
+          textAlign: TextAlign.center,
           style: context.type.bodyLarge!.copyWith(color: white),
         ),
       );

@@ -16,7 +16,8 @@ rely on it for their safety.
 4. **Mailboxes.** Every contact writes to a different random address. Removing a
    contact deletes the address and its keys.
 5. **Storage.** The database is encrypted with ChaCha20-Poly1305 (SQLite3
-   Multiple Ciphers). The key is in the Android Keystore or iOS Keychain. Cloud
+   Multiple Ciphers). The key is in the Android Keystore or iOS Keychain. For
+   computers, see "On a computer". Cloud
    backup is turned off on Android. The app refuses to start without the cipher.
    With a passphrase, what people wrote is encrypted a second time. See "App lock".
 
@@ -65,8 +66,7 @@ message. The recipient forgets the key after collecting.
 
 - Photos are redrawn before sending, which removes location and camera details.
   Files are sent unchanged, including any hidden details.
-- Recordings are held in memory. On Android, playback is too. On iOS the player
-  writes a temporary unencrypted copy.
+- Recordings are held in memory, and playback is too.
 - Photos and files that the user picks pass briefly through the app's private
   cache. A copy that the user saves to the phone is not encrypted.
 - Profile pictures are redrawn the same way and sent as ordinary encrypted
@@ -173,8 +173,8 @@ service share one running messenger, because two would corrupt the ratchet state
 ## App lock
 
 The lock protects stored messages from someone who has the phone, even if they
-know its PIN. It is off until the user sets a passphrase, and exists only on
-Android. The phone's fingerprint, face or PIN do not open it.
+know its PIN. It is off until the user sets a passphrase, and does not exist on iOS.
+The phone's fingerprint, face or PIN do not open it.
 
 **What it seals.** Messages, attachments, reactions, drafts and texts waiting to be
 sent are encrypted a second time inside the database. Opening them takes a private
@@ -220,6 +220,67 @@ What it cannot do:
 - **A forgotten passphrase cannot be reset.** The only way on is to erase
   everything and start again.
 
+## Moving to another device
+
+An account is on one device at a time. Two that use the same keys would spoil the
+encryption of both, so moving hands it over and erases the old device.
+
+- One device shows a code with a random secret and a public key, and the other one
+  reads it. The two agree on a key that takes both, so somebody who only sees the
+  code cannot read what is sent.
+- Somebody who sees the code could pretend to be the device that reads it. Both
+  devices therefore show six digits, and nothing is sent until the user confirms on
+  the old device that they match. With a passphrase, it is asked for first.
+- **Whoever talks you into moving to their device gets everything.** Supi warns about
+  this, but cannot prevent it.
+- The database goes directly from device to device over WebRTC, or through a relay of
+  your own that passes on calls. The public relays only see the exchange that sets up
+  the connection. The file stays encrypted all the way, and its key travels
+  separately, sealed with the key from above.
+- The new device checks the whole database before it says that it has it. Only then
+  does the old one write down that it gave the account away, and only after that does
+  the new one use it. If the connection ends in between, each device asks the user.
+  Nothing is erased before the new device has said that it runs, or the user says so.
+- With a passphrase, the new device seals the key again with its own chip, if it has
+  one. Until the move is complete, that key is only in its memory.
+- Erasing cannot promise that nothing can be recovered from the old device's storage.
+  What is left is encrypted with a key that was deleted from its key store.
+
+## Removing the account
+
+"Remove account" in the settings deletes the key of the database first, then the
+database, the keys in the phone's chip and temporary files. There is no copy anywhere,
+so it cannot be undone.
+
+- Nobody is told. Contacts and groups keep what they received, and can go on writing to
+  addresses that nobody reads any more. Relays delete those messages by their own rules.
+- It does not ask for the passphrase, because the lock screen offers the same to anyone
+  who holds the device. That destroys the chats but does not reveal them.
+
+## On a computer
+
+A computer protects Supi less than a phone does, because programs there are not kept
+apart. **Any program you run can read what Supi stores and shows.** Setting a
+passphrase helps, since a locked Supi has forgotten the key to stored messages.
+
+- The database key is encrypted with your Windows account, or kept in the macOS
+  Keychain or the Linux password store. Whoever is logged in as you can get it.
+- No security chip slows down guessing the passphrase. Someone with a copy of the
+  database and its key can guess on many computers at once. Supi therefore uses
+  Argon2id with 64 MB and 3 passes here, but only a long passphrase is safe.
+- The app lock counts the time since you last did something in Supi, whether or not
+  its window is open. Time the computer slept counts, and setting its clock back
+  locks too.
+- Closing the window leaves Supi running while notifications are on. It ends with
+  "Quit".
+- Only one Supi runs per user, because two would damage the encryption state.
+- Screenshots are blocked on Windows and macOS, but not on Linux.
+- A file you pick is read where it is and never copied or deleted. Voice messages and
+  videos are played from memory over an address inside the computer, with a random
+  path.
+- The Windows and macOS versions are not signed with a paid certificate. Check a
+  download as the release page describes.
+
 ## Who can see what
 
 | | Content | Your contacts | Your IP address | Timing and size |
@@ -249,4 +310,4 @@ What it cannot do:
 - Deleted and disappearing messages depend on the other app cooperating.
 - A compromised phone exposes everything that is opened on it. Without a passphrase,
   anyone who can unlock the phone can read all messages. See "App lock".
-- Losing the phone loses the identity and all messages.
+- Losing the phone loses the identity and all messages. Moving takes both devices.

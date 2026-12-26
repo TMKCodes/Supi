@@ -21,6 +21,9 @@ class Film {
   /// Only Android can make videos smaller so far.
   static bool get supported => Platform.isAndroid;
 
+  /// There is no player for Linux that takes a video from memory.
+  static bool get plays => !(onDesktop && Platform.isLinux);
+
   /// From 0 to 100 while [prepare] works.
   static void Function(int percent)? onProgress;
 
@@ -50,28 +53,37 @@ class Film {
   static Future<void> stop() => system.invokeMethod<void>('filmStop');
 }
 
-/// Hands a stored video to the phone's player piece by piece, so that it never
-/// lies unencrypted in a file. Players only take files and addresses, so this
-/// answers on an address inside the phone. Other apps can reach that, but do not
+/// Hands a stored video or voice message to the system's player piece by piece,
+/// so that it never lies unencrypted in a file. Players only take files and addresses, so this
+/// answers on an address inside this device. Other apps can reach that, but do not
 /// know the random path.
 class FilmServer {
-  FilmServer._(this._server, this._engine, this._id, this._size, this._path) {
+  FilmServer._(this._server, this._read, this._size, this._type, this._path) {
     _server.listen((q) => unawaited(_answer(q).catchError((Object _) {})));
   }
 
   static Future<FilmServer> open(Engine engine, String id, int size) async =>
       FilmServer._(
         await HttpServer.bind(InternetAddress.loopbackIPv4, 0),
-        engine,
-        id,
+        (start, end) => readAll(engine, id, start, end),
         size,
+        ContentType('video', 'mp4'),
         '/${toHex(randomBytes(32))}',
       );
 
+  static Future<FilmServer> sound(Uint8List bytes) async => FilmServer._(
+    await HttpServer.bind(InternetAddress.loopbackIPv4, 0),
+    (start, end) => Stream.value(Uint8List.sublistView(bytes, start, end)),
+    bytes.length,
+    ContentType('audio', 'aac'),
+    // Some players tell the kind by the ending.
+    '/${toHex(randomBytes(32))}.aac',
+  );
+
   final HttpServer _server;
-  final Engine _engine;
-  final String _id;
+  final Stream<Uint8List> Function(int start, int end) _read;
   final int _size;
+  final ContentType _type;
   final String _path;
 
   Uri get address => Uri.parse('http://127.0.0.1:${_server.port}$_path');
@@ -105,11 +117,11 @@ class FilmServer {
       );
     }
     r.headers
-      ..contentType = ContentType('video', 'mp4')
+      ..contentType = _type
       ..set(HttpHeaders.acceptRangesHeader, 'bytes')
       ..set(HttpHeaders.cacheControlHeader, 'no-store');
     r.contentLength = end - start;
-    if (q.method == 'GET') await r.addStream(readAll(_engine, _id, start, end));
+    if (q.method == 'GET') await r.addStream(_read(start, end));
     await r.close();
   }
 

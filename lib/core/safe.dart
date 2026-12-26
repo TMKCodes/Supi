@@ -58,7 +58,9 @@ class Safe {
   static Future<void> Function(Duration) pause = Future<void>.delayed;
 
   static const minLength = 8;
-  static const _passes = 2;
+
+  /// More on computers, which have no chip that slows down guessing.
+  static int passes = 2;
 
   /// A pen stays in memory this long while locked, so that not every message
   /// needs one of its own.
@@ -191,6 +193,29 @@ class Safe {
 
   // --- passphrase ----------------------------------------------------------
 
+  /// A copy of the key to everything, for moving to another device.
+  Uint8List takeAlong() => Uint8List.fromList(_priv!);
+
+  /// Seals the key that came from another device for this one.
+  static Future<void> adopt(
+    Database db,
+    Uint8List key,
+    String passphrase,
+  ) async {
+    db.execute("DELETE FROM kv WHERE k IN ('safe.box','safe.tries')");
+    db.put('safe.key', base64.encode(key));
+    await Safe(db).setPassphrase(passphrase, (body) async {
+      db.execute('BEGIN IMMEDIATE');
+      try {
+        body();
+        db.execute('COMMIT');
+      } catch (_) {
+        if (!db.autocommit) db.execute('ROLLBACK');
+        rethrow;
+      }
+    });
+  }
+
   /// Whether [passphrase] was right. Opens the safe if so.
   Future<bool> unlock(String passphrase) async {
     final priv = await _unbox(passphrase);
@@ -239,7 +264,7 @@ class Safe {
         'rounds': own?.rounds,
         'salt': toHex(randomBytes(16)),
         'memory': memory,
-        'passes': _passes,
+        'passes': passes,
       };
       final key = await _derive(head, passphrase);
       box = jsonEncode({

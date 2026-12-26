@@ -10,6 +10,7 @@ import '../platform.dart';
 import 'common.dart';
 import 'lock.dart';
 import 'media.dart';
+import 'move.dart';
 import 'people.dart';
 import 'theme.dart';
 
@@ -19,7 +20,7 @@ Future<void> turnOnNotifications(BuildContext context, Notifier n) async {
   await n.enable();
   if (!n.on) {
     if (context.mounted) {
-      toast(context, 'Allow notifications for Supi in your phone settings.');
+      toast(context, 'Allow notifications for Supi in your $device settings.');
     }
   } else if (!n.unrestricted) {
     await n.openBatterySettings();
@@ -27,9 +28,11 @@ Future<void> turnOnNotifications(BuildContext context, Notifier n) async {
 }
 
 class SettingsPage extends StatelessWidget {
-  const SettingsPage({super.key, this.notifier});
+  const SettingsPage({super.key, this.notifier, this.onLeave, this.onErase});
 
   final Notifier? notifier;
+  final void Function(String? passphrase)? onLeave;
+  final VoidCallback? onErase;
 
   @override
   Widget build(BuildContext context) => Live(
@@ -50,7 +53,7 @@ class SettingsPage extends StatelessWidget {
             secondary: const Icon(Icons.swap_horiz),
             title: const Text('Send directly when possible'),
             subtitle: const Text(
-              'Messages and files go straight to the other phone when both are '
+              'Messages and files go straight to the other person when both are '
               'online. Your contacts can then see your IP address, also when you '
               'do nothing. When off, only relays carry them',
             ),
@@ -59,19 +62,22 @@ class SettingsPage extends StatelessWidget {
             onChanged: engine.setSendsDirectly,
           ),
           if (lock.supported) const LockTile(),
-          SwitchListTile(
-            secondary: const Icon(Icons.screenshot_outlined),
-            title: const Text('Block screenshots'),
-            subtitle: const Text(
-              'Android only. Also hides chats in recent apps',
+          if (canBlockScreenshots)
+            SwitchListTile(
+              secondary: const Icon(Icons.screenshot_outlined),
+              title: const Text('Block screenshots'),
+              subtitle: Text(
+                onDesktop
+                    ? 'Supi looks empty in screenshots and shared screens'
+                    : 'Also hides chats in recent apps',
+              ),
+              value: engine.db.get('secure') != '0',
+              onChanged: (v) async {
+                engine.db.put('secure', v ? '1' : '0');
+                await setSecureScreen(v);
+                (context as Element).markNeedsBuild();
+              },
             ),
-            value: engine.db.get('secure') != '0',
-            onChanged: (v) async {
-              engine.db.put('secure', v ? '1' : '0');
-              await setSecureScreen(v);
-              (context as Element).markNeedsBuild();
-            },
-          ),
           ListTile(
             leading: const Icon(Icons.hub_outlined),
             title: const Text('Relays'),
@@ -81,16 +87,56 @@ class SettingsPage extends StatelessWidget {
             ),
             onTap: () => push(context, const RelaysPage()),
           ),
+          if (onLeave != null)
+            ListTile(
+              leading: const Icon(Icons.phonelink_outlined),
+              title: const Text('Move to another device'),
+              subtitle: const Text(
+                'Takes your account, contacts and chats along',
+              ),
+              onTap: () => push(context, LeavePage(onLeave!)),
+            ),
           ListTile(
             leading: const Icon(Icons.description_outlined),
             title: const Text('Open source licences'),
             onTap: () =>
                 showLicensePage(context: context, applicationName: 'Supi'),
           ),
+          if (onDesktop)
+            ListTile(
+              leading: const Icon(Icons.power_settings_new),
+              title: const Text('Quit Supi'),
+              subtitle: const Text(
+                'No messages or calls arrive until you open it',
+              ),
+              onTap: notifier?.quit,
+            ),
+          if (onErase != null)
+            ListTile(
+              leading: const Icon(Icons.delete_forever_outlined),
+              iconColor: context.colors.error,
+              textColor: context.colors.error,
+              title: const Text('Remove account'),
+              onTap: () async {
+                if (await confirm(
+                  context,
+                  title: 'Remove your account?',
+                  body:
+                      'This erases your account, contacts, chats and keys from '
+                      'this $device. Nobody can restore them.\n\n'
+                      'Your contacts are not told, and they keep the messages '
+                      'they have. Leave your groups first if the others should '
+                      'know.',
+                  action: 'Remove',
+                )) {
+                  onErase!();
+                }
+              },
+            ),
           Padding(
             padding: const EdgeInsets.all(20),
             child: Text(
-              'Your messages and keys exist only on this phone. If you lose it '
+              'Your messages and keys exist only on this $device. If you lose it '
               'or delete the app, they are gone and nobody can restore them.',
               style: context.type.bodySmall,
             ),
@@ -208,9 +254,12 @@ class _NotificationTiles extends StatelessWidget {
         SwitchListTile(
           secondary: const Icon(Icons.notifications_outlined),
           title: const Text('Notifications'),
-          subtitle: const Text(
-            'Stay connected while Supi is closed. Uses some battery. Shows '
-            'who wrote, never what',
+          subtitle: Text(
+            onDesktop
+                ? 'Stay connected when you close the window. Shows who wrote, '
+                      'never what'
+                : 'Stay connected while Supi is closed. Uses some battery. '
+                      'Shows who wrote, never what',
           ),
           value: notifier.on,
           onChanged: (v) =>
@@ -238,7 +287,7 @@ class _NotificationTiles extends StatelessWidget {
             ),
             onTap: notifier.openNoticeSettings,
           ),
-        if (notifier.on)
+        if (notifier.on && !onDesktop)
           ListTile(
             leading: const Icon(Icons.help_outline),
             title: const Text('Notifications stop coming?'),
@@ -269,7 +318,7 @@ class RelaysPage extends StatelessWidget {
             Padding(
               padding: const EdgeInsets.fromLTRB(20, 4, 20, 16),
               child: Text(
-                'Relays hold sealed messages until your phone collects them. '
+                'Relays hold sealed messages until your $device collects them. '
                 'They cannot read them or see who wrote them, but they do see '
                 'your IP address. Use two or three, so one can fail. You can '
                 'also run your own.',

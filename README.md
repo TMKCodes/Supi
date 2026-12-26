@@ -12,8 +12,9 @@ directly from phone to phone whenever that is possible.
 > it yet if your safety depends on it. [docs/SECURITY.md](docs/SECURITY.md)
 > describes what is protected and what is not.
 
-It runs on Android 8 and newer. The code is meant for iOS too, but it has never
-been built or tested there.
+It runs on Android 8 and newer, and on Windows, macOS and Linux. The versions for
+computers are new and hardly tested. The code also builds for iOS, but it has never
+run there.
 
 ## Features
 
@@ -27,8 +28,10 @@ been built or tested there.
 - Notifications while the app is closed, without Google's push service
 - Sending while offline, and delivery when the phones are never online together
 - Safety numbers, an encrypted database and screenshot blocking
-- An app lock (Android) that encrypts your messages with a passphrase of their own.
-  The phone's PIN does not open it, and calls and notifications still arrive
+- An app lock that encrypts your messages with a passphrase of their own. The PIN or
+  password of the device does not open it, and calls and notifications still arrive
+- Moving your account, contacts and chats to another phone or computer, or removing
+  them from this one
 - Profile pictures and a built-in emoji panel
 
 ## How it works
@@ -62,7 +65,10 @@ Two things to know before you use it:
   [relay of your own](docs/RELAY.md) that passes on calls. The public ones do not.
   Networks that block UDP altogether are not covered
 - Video in group calls
-- Moving to a new phone, backups, and using several devices. Losing the phone
+- Using several devices as one. A computer is a contact of its own, with its own chats
+- On computers: scanning invites with a camera (paste them instead), and on Linux
+  playing videos and blocking screenshots
+- Backups. Losing the phone
   loses the identity and all messages
 - Notifications and incoming calls on iOS while the app is closed, which need
   Apple's push service
@@ -71,8 +77,8 @@ Two things to know before you use it:
 ## Get it
 
 Published versions are on the
-[releases page](https://github.com/TMKCodes/Supi/releases): the app for Android and
-the relay for Linux, macOS and Windows.
+[releases page](https://github.com/TMKCodes/Supi/releases): the app for Android,
+Windows, macOS and Linux, and the relay.
 
 ## Build it
 
@@ -88,7 +94,11 @@ To make an app file for most current phones:
 
     flutter build apk --release --split-per-abi --target-platform android-arm64
 
-A build made this way is signed with your computer's debug key and is only for
+On a computer, run `flutter build windows`, `flutter build macos` or
+`flutter build linux`. Windows needs Visual Studio with C++ and ATL. The packages for
+Linux are listed in `.github/workflows/release.yml`.
+
+An Android build made this way is signed with your computer's debug key and is only for
 trying out. [docs/RELEASING.md](docs/RELEASING.md) explains how GitHub builds and
 signs the files for a release.
 
@@ -130,7 +140,9 @@ explains how to use it in Supi and how to set one up on a server.
 | `android/.../CallPhone.kt` | Ringtone, lock screen and microphone service |
 | `lib/scan.dart`, `lib/ui/scanner.dart` | Reading invite codes with the camera |
 | `lib/core/safe.dart`, `android/.../Chip.kt` | Encryption of stored messages with the passphrase |
+| `lib/core/move.dart`, `lib/move.dart`, `lib/ui/move.dart` | Moving to another device |
 | `lib/lock.dart`, `android/.../Lock.kt` | When the app locks |
+| `lib/desk.dart`, `windows/runner/desk.cpp`, `linux/runner/desk.cc`, `macos/Runner/MainFlutterWindow.swift` | What computers need: ringing, notifications, going on when the window is closed |
 | `lib/ui/` | Interface |
 | `bin/relay.dart` | Starts the relay on a computer |
 | `lib/notify.dart`, `android/.../Core.kt`, `MailService.kt` | Background connection and notifications |

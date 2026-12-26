@@ -140,6 +140,80 @@ jobs:
           path: out/
           if-no-files-found: error
 
+  desktop:
+    needs: test
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: linux-x64, os: ubuntu-22.04 }
+          - { name: linux-arm64, os: ubuntu-22.04-arm }
+          # One app for Intel and Apple silicon.
+          - { name: macos, os: macos-26 }
+          - { name: windows-x64, os: windows-2025 }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    env:
+      FOLDER: supi-${{ needs.test.outputs.version }}-${{ matrix.name }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: ./.github/actions/flutter
+      - name: Get what the Linux build needs
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -qy clang cmake ninja-build pkg-config \
+            libgtk-3-dev libsecret-1-dev libpulse-dev \
+            libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev \
+            xvfb dbus-x11 gnome-keyring
+      - name: Build
+        run: |
+          mkdir out
+          case "$RUNNER_OS" in
+            Linux)
+              flutter build linux --release
+              mv build/linux/*/release/bundle "$FOLDER"
+              cp LICENSE linux/supi.desktop linux/install.sh "$FOLDER/"
+              cp linux/supi.png "$FOLDER/chat.burrow.burrow.png"
+              chmod +x "$FOLDER/install.sh"
+              program="$FOLDER/supi"
+              ;;
+            macOS)
+              flutter build macos --release
+              mkdir "$FOLDER"
+              mv build/macos/Build/Products/Release/Supi.app "$FOLDER/"
+              cp LICENSE "$FOLDER/"
+              codesign --verify --deep --strict "$FOLDER/Supi.app"
+              lipo -archs "$FOLDER/Supi.app/Contents/MacOS/Supi"
+              program="$FOLDER/Supi.app/Contents/MacOS/Supi"
+              ;;
+            Windows)
+              flutter build windows --release
+              mv build/windows/x64/runner/Release "$FOLDER"
+              cp LICENSE "$FOLDER/"
+              # So that it also starts where these were never installed.
+              redist=$(ls -d "/c/Program Files/Microsoft Visual Studio/2022/"*/VC/Redist/MSVC/14.*/x64/Microsoft.VC143.CRT | sort -V | tail -1)
+              cp "$redist"/{msvcp140,vcruntime140,vcruntime140_1}.dll "$FOLDER/"
+              program="$FOLDER/supi.exe"
+              ;;
+          esac
+          echo "PROGRAM=$program" >> "$GITHUB_ENV"
+      - name: Check that it starts and makes its database
+        run: bash .github/check-desktop.sh "$PROGRAM"
+      - name: Pack
+        run: |
+          case "$RUNNER_OS" in
+            Linux) tar -czf "out/$FOLDER.tar.gz" "$FOLDER" ;;
+            # Keeps the signature and the links inside the app.
+            macOS) ditto -c -k --keepParent "$FOLDER" "out/$FOLDER.zip" ;;
+            Windows) 7z a "out/$FOLDER.zip" "$FOLDER" ;;
+          esac
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: desktop-${{ matrix.name }}
+          path: out/
+          if-no-files-found: error
+
   # Only shows whether the code still builds for iPhones. An app that can be
   # installed needs a paid Apple developer account.
   ios:
@@ -154,7 +228,7 @@ jobs:
 
   publish:
     if: github.ref_type == 'tag'
-    needs: [test, android, relay]
+    needs: [test, android, relay, desktop]
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
@@ -175,7 +249,7 @@ jobs:
           sha256sum -- * > ../SHA256SUMS.txt
           mv ../SHA256SUMS.txt .
           cat SHA256SUMS.txt
-          [ "$(ls | wc -l)" = 9 ] || { echo "::error::Expected 8 files and the checksums"; exit 1; }
+          [ "$(ls | wc -l)" = 13 ] || { echo "::error::Expected 12 files and the checksums"; exit 1; }
       - name: Record where the files were built
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:

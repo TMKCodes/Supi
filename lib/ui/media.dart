@@ -18,6 +18,7 @@ import '../core/large.dart';
 import '../core/media.dart';
 import '../core/models.dart';
 import '../film.dart';
+import '../platform.dart';
 import 'common.dart';
 import 'film.dart';
 import 'theme.dart';
@@ -99,12 +100,7 @@ Future<Uint8List?> _pickPhoto(ImageSource source) async {
   );
   if (x == null) return null;
   final bytes = await x.readAsBytes();
-  // The picker leaves an unencrypted copy in the app's cache.
-  try {
-    await File(x.path).delete();
-  } on FileSystemException {
-    // Already gone.
-  }
+  await dropCopy(x.path);
   return bytes;
 }
 
@@ -152,12 +148,13 @@ Future<void> attach(
                   'Video',
                   'Made smaller, and location is removed',
                 ),
-              tile(
-                'camera',
-                Icons.photo_camera_outlined,
-                'Camera',
-                'Take a picture now',
-              ),
+              if (!onDesktop)
+                tile(
+                  'camera',
+                  Icons.photo_camera_outlined,
+                  'Camera',
+                  'Take a picture now',
+                ),
               if (Film.supported)
                 tile(
                   'record',
@@ -247,7 +244,9 @@ Future<void> _attachFile(
           )
         : await send((media, bytes!), caption);
   } finally {
-    await FilePicker.clearTemporaryFiles().catchError((_) {});
+    if (!onDesktop) {
+      await FilePicker.clearTemporaryFiles().catchError((_) {});
+    }
   }
 }
 
@@ -282,20 +281,15 @@ Future<void> _attachVideo(
   } finally {
     Film.onProgress = null;
     // Both are unencrypted copies in the app's cache.
-    for (final f in [File(x.path), ?made?.$2]) {
-      try {
-        await f.delete();
-      } on FileSystemException {
-        // Already gone.
-      }
-    }
+    await dropCopy(x.path);
+    if (made != null) await dropCopy(made.$2.path);
   }
 }
 
 void _explain(BuildContext context, Object e) => toast(
   context,
   e is PlatformException && e.code.contains('denied')
-      ? 'Allow camera access for Supi in your phone settings.'
+      ? 'Allow camera access for Supi in your $device settings.'
       : 'That could not be opened. Try another one.',
 );
 
@@ -313,11 +307,12 @@ Future<void> changePicture(BuildContext context, Engine engine) async {
             title: const Text('Choose a photo'),
             onTap: () => Navigator.pop(c, 'photo'),
           ),
-          ListTile(
-            leading: const Icon(Icons.photo_camera_outlined),
-            title: const Text('Take a picture'),
-            onTap: () => Navigator.pop(c, 'camera'),
-          ),
+          if (!onDesktop)
+            ListTile(
+              leading: const Icon(Icons.photo_camera_outlined),
+              title: const Text('Take a picture'),
+              onTap: () => Navigator.pop(c, 'camera'),
+            ),
           if (engine.picture(engine.me) != null)
             ListTile(
               iconColor: c.colors.error,
@@ -621,8 +616,10 @@ class VoiceNote extends ChangeNotifier {
     }
     final drained = _drained = Completer<void>();
     final stream = await r.startStream(
-      const RecordConfig(
-        // AAC in ADTS form, which plays without a file header.
+      RecordConfig(
+        // AAC in ADTS form, which plays without a file header. Linux can only
+        // record plain sound into memory.
+        encoder: onLinux ? AudioEncoder.pcm16bits : AudioEncoder.aacLc,
         sampleRate: 24000,
         bitRate: 32000,
         numChannels: 1,
@@ -633,7 +630,7 @@ class VoiceNote extends ChangeNotifier {
     recording = true;
     _subs
       ..add(
-        stream.listen(
+        (onLinux ? await _encoded(stream) : stream).listen(
           _sound.add,
           onDone: () => drained.isCompleted ? null : drained.complete(),
           onError: (_) => drained.isCompleted ? null : drained.complete(),
@@ -651,6 +648,23 @@ class VoiceNote extends ChangeNotifier {
       );
     notifyListeners();
     return true;
+  }
+
+  /// Turns plain sound into AAC with a program that Linux systems have, without
+  /// a file in between.
+  Future<Stream<List<int>>> _encoded(Stream<Uint8List> plain) async {
+    final p = await Process.start('ffmpeg', const [
+      ...['-loglevel', 'quiet', '-f', 's16le', '-ar', '24000', '-ac', '1'],
+      ...['-i', '-', '-c:a', 'aac', '-b:a', '32k', '-f', 'adts', '-'],
+    ]);
+    unawaited(p.stderr.drain<void>().catchError((Object _) {}));
+    unawaited(
+      p.stdin
+          .addStream(plain)
+          .then((_) => p.stdin.close())
+          .catchError((Object _) => p.kill()),
+    );
+    return p.stdout;
   }
 
   /// Also called when the app leaves the screen. What was said is kept until
@@ -788,6 +802,7 @@ class VoicePlayer extends ChangeNotifier {
   static final instance = VoicePlayer._();
 
   AudioPlayer? _player;
+  FilmServer? _server;
   final _subs = <StreamSubscription<void>>[];
   String? message;
   bool playing = false;
@@ -815,6 +830,13 @@ class VoicePlayer extends ChangeNotifier {
       ..add(p.onPlayerComplete.listen((_) => stop()));
     notifyListeners();
     try {
+      // Elsewhere the library would leave an unencrypted copy in a file.
+      if (onLinux || Platform.isMacOS || Platform.isIOS) {
+        final s = await FilmServer.sound(bytes);
+        if (_player != p) return await s.close();
+        _server = s;
+        return await p.play(UrlSource('${s.address}', mimeType: 'audio/aac'));
+      }
       await p.play(BytesSource(bytes, mimeType: 'audio/aac'));
     } catch (_) {
       await stop();
@@ -832,8 +854,11 @@ class VoicePlayer extends ChangeNotifier {
       unawaited(s.cancel());
     }
     _subs.clear();
+    final s = _server;
+    _server = null;
     notifyListeners();
     await p.dispose();
+    await s?.close();
   }
 }
 

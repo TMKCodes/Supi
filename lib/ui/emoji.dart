@@ -218,6 +218,7 @@ class _Emoji extends StatelessWidget {
   Widget build(BuildContext context) => InkResponse(
     onTap: onTap,
     onLongPress: onHold,
+    onSecondaryTap: onHold,
     radius: _cell / 2,
     child: SizedBox.square(
       dimension: 44,

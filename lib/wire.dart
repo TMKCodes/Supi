@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter_webrtc/flutter_webrtc.dart';
 
 import 'core/engine.dart';
+import 'core/forwarder.dart';
 import 'line.dart';
 
 /// A WebRTC connection that carries only text, for messages and attachments that
@@ -18,10 +19,16 @@ class WebRtcWire extends Wire {
   /// Kept low, so that a message does not queue behind a long video.
   static const _room = 256 * 1024;
 
-  static Future<Wire> open() async {
+  static Future<Wire> open({Forward? forward}) async {
     final pc = await createPeerConnection({
       'iceServers': [
         {'urls': WebRtcLine.addressServers},
+        if (forward != null)
+          {
+            'urls': ['turn:${forward.host}:${forward.port}?transport=udp'],
+            'username': forward.user,
+            'credential': forward.password,
+          },
       ],
       'sdpSemantics': 'unified-plan',
     });

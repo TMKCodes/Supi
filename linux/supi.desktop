@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Supi
+Comment=Private messages and calls without a central server
+Exec=supi
+Icon=chat.burrow.burrow
+StartupWMClass=chat.burrow.burrow
+Categories=Network;InstantMessaging;

@@ -7,6 +7,7 @@ import 'package:flutter_webrtc/flutter_webrtc.dart';
 
 import 'core/forwarder.dart';
 import 'core/nostr.dart';
+import 'platform.dart';
 
 /// Opens a line that may carry a picture. It goes through the relay in [forward]
 /// only when there is no direct path.
@@ -438,7 +439,9 @@ class WebRtcLine extends Line {
   }
 
   @override
-  Future<void> setSpeaker(bool on, {bool gently = false}) => on && gently
+  Future<void> setSpeaker(bool on, {bool gently = false}) => onDesktop
+      ? Future.value()
+      : on && gently
       ? Helper.setSpeakerphoneOnButPreferBluetooth()
       : Helper.setSpeakerphoneOn(on);
 

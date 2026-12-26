@@ -9,6 +9,7 @@ import 'core/call_signal.dart';
 import 'core/engine.dart';
 import 'core/forwarder.dart';
 import 'core/nostr.dart';
+import 'desk.dart';
 import 'line.dart';
 import 'platform.dart';
 
@@ -214,8 +215,9 @@ class Calls extends ChangeNotifier {
       WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed;
 
   Future<void> _native(String method, [Object? arg]) async {
-    if (!_android) return;
+    if (!_android && !onDesktop) return;
     try {
+      if (onDesktop) return await Desk.call(method, arg);
       await system.invokeMethod<void>(method, arg);
     } catch (_) {
       // Ringing or a wake lock can fail without harming the call.
@@ -955,7 +957,7 @@ class Calls extends ChangeNotifier {
 
   void _noMicrophone(Call c) => _finish(
     c,
-    'Supi needs the microphone. Allow it in your phone settings',
+    'Supi needs the microphone. Allow it in your $device settings',
     log: '${c._kind}, no microphone access',
   );
 
@@ -963,7 +965,7 @@ class Calls extends ChangeNotifier {
       ? _finish(c, 'Connection lost', log: _summary(c))
       : _finish(
           c,
-          'The phones could not reach each other',
+          'You could not reach each other',
           log: '${c._kind}, could not connect',
         );
 

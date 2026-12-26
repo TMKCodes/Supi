@@ -50,7 +50,7 @@ class FakeWire extends Wire {
 
   @override
   Future<void> send(String text) async {
-    if (closed) throw StateError('closed');
+    if (closed || other == null) throw StateError('closed');
     sent.add(text);
     if (dead) return;
     Timer.run(() {

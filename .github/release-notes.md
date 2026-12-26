@@ -10,7 +10,23 @@
 
 Open the file on the phone. Android asks you to allow installing apps from this source.
 
-There is no version for iPhones or computers.
+There is no version for iPhones.
+
+## The app, for computers
+
+| File | For |
+| --- | --- |
+| `supi-{version}-windows-x64.zip` | Windows 10 and 11 |
+| `supi-{version}-macos.zip` | macOS 12 and newer, Intel and Apple silicon |
+| `supi-{version}-linux-x64.tar.gz`, `supi-{version}-linux-arm64.tar.gz` | Linux, such as Ubuntu 22.04 and newer |
+
+Unpack the whole file first and keep the folder together. A computer is a contact of its own: it does not show the chats on your phone.
+
+- **Windows:** open `supi.exe`. If Windows says it protected your PC, choose **More info**, then **Run anyway**.
+- **macOS:** move Supi to Applications and open it. When macOS refuses, open **System Settings > Privacy & Security** and choose **Open Anyway**.
+- **Linux:** open `supi`, or run `install.sh` once to put it in your menu. It needs GTK 3, a password store such as GNOME Keyring, and GStreamer. Recording voice messages also needs `parecord` and `ffmpeg`.
+
+These warnings appear because the files are not signed with a paid certificate. You can check them as described below.
 
 ## The relay
 

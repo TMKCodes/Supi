@@ -32,7 +32,13 @@ Database openEncrypted(String path, Uint8List key) {
   }
 }
 
+/// What [_migrate] arrives at.
+const schemaVersion = 7;
+
 void _migrate(Database db) {
+  if (db.userVersion > schemaVersion) {
+    throw StateError('Made by a newer version of Supi.');
+  }
   if (db.userVersion < 1) _createTables(db);
   if (db.userVersion < 2) _addMedia(db);
   if (db.userVersion < 3) _addPictures(db);

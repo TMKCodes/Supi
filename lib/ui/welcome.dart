@@ -1,12 +1,15 @@
+import '../platform.dart';
+
 import 'package:flutter/material.dart';
 
 import 'common.dart';
 import 'theme.dart';
 
 class WelcomePage extends StatefulWidget {
-  const WelcomePage({super.key, required this.onCreate});
+  const WelcomePage({super.key, required this.onCreate, this.onArrive});
 
   final void Function(String name) onCreate;
+  final VoidCallback? onArrive;
 
   @override
   State<WelcomePage> createState() => _WelcomePageState();
@@ -58,7 +61,7 @@ class _WelcomePageState extends State<WelcomePage> {
                       const SizedBox(height: 14),
                       Text(
                         'No phone number, email or account. Your keys are made '
-                        'on this phone and never leave it.',
+                        'on this $device, and only you can move them.',
                         style: context.type.bodyLarge,
                       ),
                     ],
@@ -85,6 +88,13 @@ class _WelcomePageState extends State<WelcomePage> {
                         child: const Text('Start'),
                       ),
                     ),
+                    if (widget.onArrive != null) ...[
+                      const SizedBox(height: 8),
+                      TextButton(
+                        onPressed: widget.onArrive,
+                        child: const Text('Move from another device'),
+                      ),
+                    ],
                   ],
                 ),
               ],
@@ -124,9 +134,9 @@ class TroublePage extends StatelessWidget {
             const SizedBox(height: 12),
             Text(
               keyMissing
-                  ? 'The key that unlocks them is no longer on this phone. '
+                  ? 'The key that unlocks them is no longer on this $device. '
                         'Without it they cannot be recovered.'
-                  : 'Nothing has been deleted. Restart your phone and try '
+                  : 'Nothing has been deleted. Restart your $device and try '
                         'again before starting over.',
               style: context.type.bodyLarge,
             ),
@@ -138,7 +148,8 @@ class TroublePage extends StatelessWidget {
                 if (await confirm(
                   context,
                   title: 'Erase everything?',
-                  body: 'This deletes all chats, contacts and keys on this phone.',
+                  body:
+                      'This deletes all chats, contacts and keys on this $device.',
                   action: 'Erase',
                 )) {
                   onErase();

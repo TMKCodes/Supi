@@ -96,22 +96,24 @@ Future<void> go(WidgetTester t, Future<void> Function() work) async {
   if (!done) throw TestFailure('${error ?? 'work did not finish'}');
 }
 
+Future<void> loadFonts() async {
+  TestWidgetsFlutterBinding.ensureInitialized();
+  HttpOverrides.global = null;
+  Future<ByteData> read(String p) async =>
+      ByteData.sublistView(File(p).readAsBytesSync());
+  await (FontLoader(
+    'Schibsted Grotesk',
+  )..addFont(read('assets/fonts/SchibstedGrotesk.ttf'))).load();
+  final root = Platform.environment['FLUTTER_ROOT'];
+  final icons =
+      '$root/bin/cache/artifacts/material_fonts/MaterialIcons-Regular.otf';
+  if (File(icons).existsSync()) {
+    await (FontLoader('MaterialIcons')..addFont(read(icons))).load();
+  }
+}
+
 void main() {
-  setUpAll(() async {
-    TestWidgetsFlutterBinding.ensureInitialized();
-    HttpOverrides.global = null;
-    Future<ByteData> read(String p) async =>
-        ByteData.sublistView(File(p).readAsBytesSync());
-    await (FontLoader(
-      'Schibsted Grotesk',
-    )..addFont(read('assets/fonts/SchibstedGrotesk.ttf'))).load();
-    final root = Platform.environment['FLUTTER_ROOT'];
-    final icons =
-        '$root/bin/cache/artifacts/material_fonts/MaterialIcons-Regular.otf';
-    if (File(icons).existsSync()) {
-      await (FontLoader('MaterialIcons')..addFont(read(icons))).load();
-    }
-  });
+  setUpAll(loadFonts);
 
   testWidgets('welcome', (t) async {
     String? made;

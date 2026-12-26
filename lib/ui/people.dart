@@ -6,6 +6,7 @@ import '../call.dart';
 import '../core/engine.dart';
 import '../core/invite.dart';
 import '../core/models.dart';
+import '../platform.dart';
 import 'chat.dart';
 import 'call.dart';
 import 'common.dart';
@@ -212,7 +213,8 @@ class _AddPageState extends State<AddPage> {
     body: ListView(
       padding: const EdgeInsets.fromLTRB(20, 8, 20, 32),
       children: [
-        if (widget.camera)
+        // The camera library knows no computers.
+        if (widget.camera && !onDesktop)
           AspectRatio(
             aspectRatio: 1,
             child: ClipRRect(
@@ -232,7 +234,7 @@ class _AddPageState extends State<AddPage> {
           enableSuggestions: false,
           enableIMEPersonalizedLearning: false,
           decoration: InputDecoration(
-            labelText: 'Or paste an invite',
+            labelText: onDesktop ? 'Paste an invite' : 'Or paste an invite',
             errorText: problem,
             errorMaxLines: 3,
           ),
@@ -365,7 +367,7 @@ class ContactPage extends StatelessWidget {
                   context,
                   title: 'Remove ${c.name}?',
                   body:
-                      'This deletes the chat on this phone and closes the '
+                      'This deletes the chat on this $device and closes the '
                       'mailbox they write to, in shared groups too. You would '
                       'need a new invite to talk again.',
                   action: 'Remove',
@@ -660,8 +662,8 @@ class GroupPage extends StatelessWidget {
                   title: g.active ? 'Leave ${g.name}?' : 'Delete ${g.name}?',
                   body: admin
                       ? 'You are the admin, so the group closes for everyone. '
-                            'The chat is deleted from this phone.'
-                      : 'The chat is deleted from this phone.',
+                            'The chat is deleted from this $device.'
+                      : 'The chat is deleted from this $device.',
                   action: g.active ? 'Leave' : 'Delete',
                 )) {
                   nav.popUntil((r) => r.isFirst);

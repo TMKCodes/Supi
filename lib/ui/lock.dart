@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 
 import '../core/safe.dart';
 import '../lock.dart';
+import '../platform.dart';
 import 'common.dart';
 import 'theme.dart';
 
@@ -45,8 +46,14 @@ class _Padlock extends StatelessWidget {
 }
 
 /// A field that no keyboard is supposed to learn from.
-class _Secret extends StatefulWidget {
-  const _Secret(this.controller, this.label, {this.error, this.onDone});
+class SecretField extends StatefulWidget {
+  const SecretField(
+    this.controller,
+    this.label, {
+    super.key,
+    this.error,
+    this.onDone,
+  });
 
   final TextEditingController controller;
   final String label;
@@ -54,10 +61,10 @@ class _Secret extends StatefulWidget {
   final VoidCallback? onDone;
 
   @override
-  State<_Secret> createState() => _SecretState();
+  State<SecretField> createState() => _SecretState();
 }
 
-class _SecretState extends State<_Secret> {
+class _SecretState extends State<SecretField> {
   bool shown = false;
 
   @override
@@ -127,7 +134,7 @@ class _UnlockPageState extends State<UnlockPage> {
       body:
           'Without the passphrase nobody can open your messages. You can only '
           'start over, which deletes all chats, contacts and keys on this '
-          'phone.',
+          '$device.',
       action: 'Erase',
     );
     if (sure) widget.onErase();
@@ -156,7 +163,7 @@ class _UnlockPageState extends State<UnlockPage> {
                 style: context.type.bodyMedium,
               ),
               const SizedBox(height: 28),
-              _Secret(field, 'Passphrase', error: problem, onDone: _go),
+              SecretField(field, 'Passphrase', error: problem, onDone: _go),
               const SizedBox(height: 16),
               FilledButton(
                 onPressed: busy ? null : _go,
@@ -251,12 +258,12 @@ class _PassphrasePageState extends State<PassphrasePage> {
         children: [
           Text(
             widget.remove
-                ? 'Your messages stay encrypted on this phone, but the key '
+                ? 'Your messages stay encrypted on this $device, but the key '
                       'will be on it too.'
                 : 'Your messages are encrypted with it. Somebody who has this '
-                      'phone cannot read them without it, even if they know '
-                      'the PIN of the phone. A few random words are easier to '
-                      'remember and harder to guess than a short password.',
+                      '$device cannot read them without it, even if they know '
+                      'how to unlock the $device. A few random words are easier '
+                      'to remember and harder to guess than a short password.',
             style: context.type.bodyLarge,
           ),
           if (!widget.remove) ...[
@@ -268,13 +275,18 @@ class _PassphrasePageState extends State<PassphrasePage> {
           ],
           const SizedBox(height: 24),
           if (had) ...[
-            _Secret(current, 'Current passphrase', error: wrongCurrent),
+            SecretField(current, 'Current passphrase', error: wrongCurrent),
             const SizedBox(height: 16),
           ],
           if (!widget.remove) ...[
-            _Secret(first, 'New passphrase', error: wrongFirst),
+            SecretField(first, 'New passphrase', error: wrongFirst),
             const SizedBox(height: 16),
-            _Secret(second, 'The same again', error: wrongSecond, onDone: _go),
+            SecretField(
+              second,
+              'The same again',
+              error: wrongSecond,
+              onDone: _go,
+            ),
             const SizedBox(height: 16),
           ],
           FilledButton(
@@ -302,7 +314,7 @@ const _choices = [
 ];
 
 String _describe(Duration? d) => d == null
-    ? 'Only when the phone or Supi restarts'
+    ? 'Only when the $device or Supi restarts'
     : d.inHours > 0
     ? 'After ${d.inHours} hours away'
     : 'After ${d.inMinutes} minute${d.inMinutes == 1 ? '' : 's'} away';

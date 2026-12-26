@@ -12,9 +12,10 @@ final lock = AppLock();
 /// Decides when a Supi with a passphrase locks. That forgets the key to
 /// everything people wrote, see safe.dart. Messages and calls still arrive.
 class AppLock extends ChangeNotifier {
-  AppLock({bool? supported}) : supported = supported ?? Platform.isAndroid;
+  AppLock({bool? supported})
+    : supported = supported ?? (Platform.isAndroid || onDesktop);
 
-  /// Only Android so far. Tests change it.
+  /// Android and computers so far. Tests change it.
   bool supported;
 
   /// How long the user may be away. Null locks only when Supi or the phone
@@ -27,6 +28,11 @@ class AppLock extends ChangeNotifier {
   bool _due = false;
   AppLifecycleState? _state;
   Engine? _engine;
+
+  /// A computer stays on and in view when its user walks away, so there it
+  /// counts how long nobody did anything in Supi.
+  final _idle = Idle();
+  Timer? _watch;
 
   static const usual = Duration(minutes: 5);
 
@@ -45,7 +51,23 @@ class AppLock extends ChangeNotifier {
         ? null
         : Duration(seconds: int.parse(s));
     _covered = _due = false;
+    _watch?.cancel();
+    _idle.reset();
+    if (onDesktop && e != null) {
+      _watch = Timer.periodic(const Duration(seconds: 5), (_) => _check());
+    }
     notifyListeners();
+  }
+
+  void _check() {
+    if (on && !locked && after != null && _idle.over(after!)) now();
+  }
+
+  /// The user did something. Too late, if the computer slept until now.
+  void active() {
+    if (!onDesktop) return;
+    _check();
+    _idle.reset();
   }
 
   void setAfter(Duration? d) {
@@ -57,7 +79,7 @@ class AppLock extends ChangeNotifier {
   void onLifecycle(AppLifecycleState state) {
     final before = _state;
     _state = state;
-    if (!on) return;
+    if (!on || onDesktop) return;
     if (state == AppLifecycleState.resumed) {
       if (_covered) unawaited(_back());
     } else if (state == AppLifecycleState.hidden &&
@@ -117,5 +139,33 @@ class AppLock extends ChangeNotifier {
   Future<void> setPassphrase(String? passphrase) async {
     await _engine!.setPassphrase(passphrase);
     notifyListeners();
+  }
+}
+
+/// Time since something last happened. One of the two clocks stands still while
+/// some computers sleep, and the other one can be set back by hand.
+class Idle {
+  Idle({Duration Function()? running, DateTime Function()? time})
+    : _time = time ?? DateTime.now,
+      _running = running ?? _sinceStart;
+
+  static final _start = Stopwatch()..start();
+  static Duration _sinceStart() => _start.elapsed;
+
+  final Duration Function() _running;
+  final DateTime Function() _time;
+  late Duration _ran = _running();
+  late DateTime _was = _time();
+
+  void reset() {
+    _ran = _running();
+    _was = _time();
+  }
+
+  bool over(Duration limit) {
+    final ran = _running() - _ran, passed = _time().difference(_was);
+    return ran >= limit ||
+        passed >= limit ||
+        passed < ran - const Duration(minutes: 1);
   }
 }

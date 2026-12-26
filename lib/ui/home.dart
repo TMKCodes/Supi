@@ -12,9 +12,11 @@ import 'settings.dart';
 import 'theme.dart';
 
 class HomePage extends StatelessWidget {
-  const HomePage({super.key, this.notifier});
+  const HomePage({super.key, this.notifier, this.onLeave, this.onErase});
 
   final Notifier? notifier;
+  final void Function(String? passphrase)? onLeave;
+  final VoidCallback? onErase;
 
   @override
   Widget build(BuildContext context) => Live(
@@ -38,7 +40,14 @@ class HomePage extends StatelessWidget {
             IconButton(
               tooltip: 'Settings',
               icon: const Icon(Icons.settings_outlined),
-              onPressed: () => push(context, SettingsPage(notifier: notifier)),
+              onPressed: () => push(
+                context,
+                SettingsPage(
+                  notifier: notifier,
+                  onLeave: onLeave,
+                  onErase: onErase,
+                ),
+              ),
             ),
             const SizedBox(width: 8),
           ],

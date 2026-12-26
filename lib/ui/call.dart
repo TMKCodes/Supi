@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 
 import '../call.dart';
 import '../core/engine.dart';
+import '../platform.dart';
 import 'common.dart';
 import 'media.dart';
 import 'home.dart';
@@ -474,10 +475,11 @@ class CallButtons extends StatelessWidget {
       mainAxisAlignment: MainAxisAlignment.spaceAround,
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        toggle('Speaker', Icons.volume_up, call.speaker, calls.speaker),
+        if (!onDesktop)
+          toggle('Speaker', Icons.volume_up, call.speaker, calls.speaker),
         if (!call.isGroup)
           toggle('Camera', Icons.videocam, call.camera, calls.camera),
-        if (call.showsMe)
+        if (call.showsMe && !onDesktop)
           _Round(
             'Turn',
             Icons.cameraswitch_outlined,

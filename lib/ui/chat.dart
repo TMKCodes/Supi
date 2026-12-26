@@ -10,6 +10,7 @@ import '../lock.dart';
 import '../core/engine.dart';
 import '../core/media.dart';
 import '../core/models.dart';
+import '../platform.dart';
 import 'call.dart';
 import 'common.dart';
 import 'emoji.dart';
@@ -169,6 +170,23 @@ class _ChatPageState extends State<ChatPage> with WidgetsBindingObserver {
     }
   }
 
+  /// On a computer Enter sends, and with Shift it starts a new line.
+  KeyEventResult _typed(FocusNode _, KeyEvent e) {
+    final enter =
+        e.logicalKey == LogicalKeyboardKey.enter ||
+        e.logicalKey == LogicalKeyboardKey.numpadEnter;
+    if (!onDesktop ||
+        !enter ||
+        e is KeyUpEvent ||
+        HardwareKeyboard.instance.isShiftPressed ||
+        // Enter then only picks a word, as in Japanese.
+        input.value.isComposingRangeValid) {
+      return KeyEventResult.ignored;
+    }
+    if (e is KeyDownEvent && input.text.trim().isNotEmpty) unawaited(_send());
+    return KeyEventResult.handled;
+  }
+
   Future<void> _record() async {
     if (calls.busy) {
       return toast(context, 'Voice messages have to wait until the call ends.');
@@ -178,7 +196,7 @@ class _ChatPageState extends State<ChatPage> with WidgetsBindingObserver {
       if (!await note.start() && mounted) {
         toast(
           context,
-          'Allow microphone access for Supi in your phone settings.',
+          'Allow microphone access for Supi in your $device settings.',
         );
       }
     } catch (_) {
@@ -429,26 +447,35 @@ class _ChatPageState extends State<ChatPage> with WidgetsBindingObserver {
                   icon: const Icon(Icons.add),
                 ),
                 Expanded(
-                  child: TextField(
-                    controller: input,
-                    focusNode: focus,
-                    minLines: 1,
-                    maxLines: 6,
-                    // Ask the keyboard not to learn from what is typed here.
-                    enableIMEPersonalizedLearning: false,
-                    textCapitalization: TextCapitalization.sentences,
-                    style: context.type.bodyLarge,
-                    decoration: InputDecoration(
-                      hintText: 'Message',
-                      isDense: true,
-                      contentPadding: const EdgeInsets.fromLTRB(16, 13, 0, 13),
-                      suffixIcon: IconButton(
-                        tooltip: emoji ? 'Keyboard' : 'Emoji',
-                        onPressed: _toggleEmoji,
-                        icon: Icon(
-                          emoji
-                              ? Icons.keyboard_outlined
-                              : Icons.emoji_emotions_outlined,
+                  child: Focus(
+                    canRequestFocus: false,
+                    onKeyEvent: _typed,
+                    child: TextField(
+                      controller: input,
+                      focusNode: focus,
+                      minLines: 1,
+                      maxLines: 6,
+                      // Ask the keyboard not to learn from what is typed here.
+                      enableIMEPersonalizedLearning: false,
+                      textCapitalization: TextCapitalization.sentences,
+                      style: context.type.bodyLarge,
+                      decoration: InputDecoration(
+                        hintText: 'Message',
+                        isDense: true,
+                        contentPadding: const EdgeInsets.fromLTRB(
+                          16,
+                          13,
+                          0,
+                          13,
+                        ),
+                        suffixIcon: IconButton(
+                          tooltip: emoji ? 'Keyboard' : 'Emoji',
+                          onPressed: _toggleEmoji,
+                          icon: Icon(
+                            emoji
+                                ? Icons.keyboard_outlined
+                                : Icons.emoji_emotions_outlined,
+                          ),
                         ),
                       ),
                     ),
@@ -556,7 +583,7 @@ class _ChatPageState extends State<ChatPage> with WidgetsBindingObserver {
               if (m.media?.state == MediaState.ready)
                 ListTile(
                   leading: const Icon(Icons.download_outlined),
-                  title: const Text('Save to phone'),
+                  title: Text('Save to $device'),
                   subtitle: const Text('The saved copy is not encrypted'),
                   onTap: () => run(() => saveAttachment(context, m)),
                 ),
@@ -578,7 +605,7 @@ class _ChatPageState extends State<ChatPage> with WidgetsBindingObserver {
                 ),
               ListTile(
                 leading: const Icon(Icons.phonelink_erase),
-                title: const Text('Delete on this phone'),
+                title: Text('Delete on this $device'),
                 onTap: () => run(() => engine.deleteHere(m.id)),
               ),
               const SizedBox(height: 8),

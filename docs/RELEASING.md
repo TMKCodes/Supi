@@ -6,9 +6,14 @@ release that only maintainers can see. Nothing is public until you publish it.
 | Part | Systems |
 | --- | --- |
 | App | Android: `arm64-v8a`, `armeabi-v7a`, `x86_64` |
+| App | Linux `x64` and `arm64`, Windows `x64`, and macOS (one app for both kinds) |
 | Relay | Linux and macOS, each `x64` and `arm64`, and Windows `x64` |
 
-It also tries to build the app for iOS, without publishing the result.
+GitHub starts each computer version once and checks that it makes its encrypted
+database. It also tries to build the app for iOS, without publishing the result.
+
+The Windows and macOS apps are not signed with a paid certificate, so both systems
+warn before the first start. The release notes tell people what to do.
 
 ## Once: make the signing key
 
@@ -51,7 +56,8 @@ Supi has to be removed from them first, which erases its chats.
 
 4. Wait for **Release** to finish on the repository's Actions page.
 5. Open the draft on the Releases page. Install the app on a phone from there, over
-   the previous version, and check that it opens and the chats are still there.
+   the previous version, and check that it opens and the chats are still there. Do
+   the same on a computer.
 6. Write what changed at the top of the text, then publish.
 
 If something fails, fix it on `main`, delete the draft if there is one, and move

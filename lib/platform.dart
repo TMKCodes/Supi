@@ -11,17 +11,55 @@ import 'core/nostr.dart';
 import 'core/safe.dart';
 import 'core/store.dart';
 
+/// Whether this is a computer. Tests run on one too, but act as a phone.
+bool onDesktop =
+    (Platform.isWindows || Platform.isLinux || Platform.isMacOS) &&
+    !Platform.environment.containsKey('FLUTTER_TEST');
+
+final onLinux = onDesktop && Platform.isLinux;
+
+/// What the user calls the thing Supi runs on.
+String get device => onDesktop ? 'computer' : 'phone';
+
 const _storage = FlutterSecureStorage(
   iOptions: IOSOptions(
     accessibility: KeychainAccessibility.first_unlock_this_device,
   ),
+  // The other keychain is only for apps signed with a paid Apple account.
+  mOptions: MacOsOptions(usesDataProtectionKeychain: false),
 );
 
 /// The encrypted data exists but its key is gone, so it cannot be opened.
 class KeyMissing implements Exception {}
 
-Future<File> _file() async =>
-    File(p.join((await getApplicationSupportDirectory()).path, 'burrow.db'));
+Future<File> _file() async => File(
+  p.join(
+    // Windows may copy the usual folder to a company's server. This one stays.
+    (Platform.isWindows
+            ? await getApplicationCacheDirectory()
+            : await getApplicationSupportDirectory())
+        .path,
+    'burrow.db',
+  ),
+);
+
+/// The database file and its key, for moving to another device.
+Future<(File, Uint8List)> databaseAsIs() async =>
+    (await _file(), base64.decode((await _storage.read(key: 'db'))!));
+
+/// Where a database from another device waits until it takes over.
+Future<File> arrivingFile() async {
+  final f = File('${(await _file()).path}.new');
+  f.parent.createSync(recursive: true);
+  return f;
+}
+
+/// Puts [file] in place of the empty database, which has to be closed.
+Future<void> replaceDatabase(File file, Uint8List key) async {
+  _deleteDatabase((await _file()).path);
+  await _storage.write(key: 'db', value: base64.encode(key));
+  file.renameSync((await _file()).path);
+}
 
 Future<Database> openDatabase() async {
   final file = await _file();
@@ -35,14 +73,18 @@ Future<Database> openDatabase() async {
   return openEncrypted(file.path, base64.decode(key));
 }
 
-/// Only called after the user confirms starting over.
-Future<void> eraseEverything() async {
-  final path = (await _file()).path;
+void _deleteDatabase(String path) {
   for (final suffix in ['', '-wal', '-shm', '-journal']) {
     final f = File('$path$suffix');
     if (f.existsSync()) f.deleteSync();
   }
+}
+
+/// Only called after the user confirms it, or has moved away. The key goes
+/// first: without it the file is worthless, even if it cannot be deleted.
+Future<void> eraseEverything() async {
   await _storage.delete(key: 'db');
+  _deleteDatabase((await _file()).path);
   await Safe.chip?.keepOnly(null);
 }
 
@@ -67,8 +109,21 @@ class PhoneChip implements Chip {
       system.invokeMethod<void>('chipKeep', name);
 }
 
+/// Phones hand over a copy of what the user picked, which has to go. Computers
+/// hand over the user's own file, which must stay.
+Future<void> dropCopy(String path) async {
+  if (onDesktop) return;
+  try {
+    await File(path).delete();
+  } on FileSystemException {
+    // Already gone.
+  }
+}
+
 /// Pickers and players leave unencrypted copies in the app's cache.
 Future<void> clearCache() async {
+  // Computers have one such folder for all programs, and Supi puts nothing there.
+  if (onDesktop) return;
   try {
     final dir = await getTemporaryDirectory();
     for (final f in dir.listSync()) {
@@ -79,11 +134,20 @@ Future<void> clearCache() async {
   }
 }
 
-/// The Android side, see Core.kt.
+/// The system's side: Core.kt on Android, and the runner folders on computers.
 const system = MethodChannel('burrow/system');
 
-/// Blocks screenshots and the preview in the recent apps list on Android.
-Future<void> setSecureScreen(bool on) async {
+/// So that a phone does not fall asleep in the middle of something.
+Future<void> keepScreenOn(bool on) async {
   if (!Platform.isAndroid) return;
+  await system.invokeMethod<void>('bright', on);
+}
+
+final bool canBlockScreenshots =
+    Platform.isAndroid || onDesktop && !Platform.isLinux;
+
+/// Blocks screenshots, and on Android the preview in the recent apps list.
+Future<void> setSecureScreen(bool on) async {
+  if (!canBlockScreenshots) return;
   await system.invokeMethod<void>('secure', on);
 }
