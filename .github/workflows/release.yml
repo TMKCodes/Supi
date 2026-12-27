@@ -162,7 +162,9 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update -q
-          sudo apt-get install -qy clang cmake ninja-build pkg-config \
+          # GitHub's computers come with another libunwind, which has to make way
+          # for the one that GStreamer needs. So it is named here.
+          sudo apt-get install -qy clang cmake ninja-build pkg-config libunwind-dev \
             libgtk-3-dev libsecret-1-dev libpulse-dev \
             libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev \
             xvfb dbus-x11 gnome-keyring
@@ -192,7 +194,9 @@ jobs:
               mv build/windows/x64/runner/Release "$FOLDER"
               cp LICENSE "$FOLDER/"
               # So that it also starts where these were never installed.
-              redist=$(ls -d "/c/Program Files/Microsoft Visual Studio/2022/"*/VC/Redist/MSVC/14.*/x64/Microsoft.VC143.CRT | sort -V | tail -1)
+              studio=$(cygpath -u "$("/c/Program Files (x86)/Microsoft Visual Studio/Installer/vswhere.exe" -latest -products '*' -property installationPath | tr -d '\r')")
+              redist=$(ls -d "$studio"/VC/Redist/MSVC/14.*/x64/Microsoft.VC*.CRT | sort -V | tail -1)
+              echo "Runtime from $redist"
               cp "$redist"/{msvcp140,vcruntime140,vcruntime140_1}.dll "$FOLDER/"
               program="$FOLDER/supi.exe"
               ;;
