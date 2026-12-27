@@ -152,7 +152,10 @@ MyApplication* my_application_new() {
   // the application to be recognized beyond its binary name.
   g_set_prgname(APPLICATION_ID);
 
+  // No flags. The name for that is missing in Ubuntu 22.04, and the older name
+  // gives a warning on newer systems.
   return MY_APPLICATION(g_object_new(my_application_get_type(),
                                      "application-id", APPLICATION_ID, "flags",
-                                     G_APPLICATION_DEFAULT_FLAGS, nullptr));
+                                     static_cast<GApplicationFlags>(0),
+                                     nullptr));
 }
