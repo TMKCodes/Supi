@@ -2,6 +2,7 @@ import 'dart:convert';
 
 import 'package:burrow/core/engine.dart';
 import 'package:burrow/core/invite.dart';
+import 'package:burrow/core/mini_relay.dart';
 import 'package:burrow/core/models.dart';
 import 'package:burrow/core/store.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -10,10 +11,12 @@ import 'harness.dart';
 
 void main() {
   late Device a, b;
+  late MiniRelay relay;
   late String url;
 
   setUp(() async {
-    url = (await startRelay()).url;
+    relay = await startRelay();
+    url = relay.url;
     a = Device('Aino', [url]);
     b = Device('Ben', [url]);
     await befriend(a, b);
@@ -206,6 +209,43 @@ void main() {
     await b.engine.sendText(toA, 'only to the phone');
     await sees(a2, toB, 'only to the phone');
     expect(a.engine.safe.locked, isTrue);
+  });
+
+  test('contacts who update later meet the new device after all', () async {
+    final c = Device('Cleo', [url]);
+    await befriend(a, c);
+    final toA = a.engine.me;
+    await b.goOffline();
+    await c.goOffline();
+    final a2 = await linked(a, 'Computer');
+    await met([a, a2]);
+    await until(
+      () => a2.engine.db.select('SELECT 1 FROM outbox WHERE contact = ?', [
+        toA,
+      ]).isEmpty,
+    );
+    await Future<void>.delayed(const Duration(milliseconds: 300));
+    // An older version confirms what it does not know, and drops it.
+    for (final d in [b, c]) {
+      a.engine.db.execute('DELETE FROM outbox WHERE contact = ?', [
+        d.engine.me,
+      ]);
+    }
+    relay.forget();
+    // One says so by itself after its update.
+    final db = openEncrypted(b.path, b.key);
+    db.execute("DELETE FROM kv WHERE k = 'here'");
+    db.close();
+    b.comeOnline();
+    await met([a, a2, b]);
+    await a2.engine.sendText(b.engine.me, 'from the computer');
+    await sees(b, toA, 'from the computer');
+    // The other one is found out when it confirms a message.
+    c.comeOnline();
+    await a.engine.sendText(c.engine.me, 'hi');
+    await met([a, a2, c]);
+    await a2.engine.sendText(c.engine.me, 'from the computer');
+    await sees(c, toA, 'from the computer');
   });
 
   test('a removed device is out, and erases itself', () async {

@@ -14,7 +14,10 @@ class WelcomePage extends StatefulWidget {
   });
 
   final void Function(String name) onCreate;
-  final VoidCallback? onArrive;
+
+  /// For somebody who has an account on another device. True links the two, false
+  /// moves it here.
+  final void Function(bool link)? onArrive;
 
   /// Why there is no account here any more.
   final String? notice;
@@ -54,7 +57,7 @@ class _WelcomePageState extends State<WelcomePage> {
                     valueListenable: name,
                     // Redraws as you type. The real pattern comes from your key.
                     builder: (_, v, _) =>
-                        Avatar('welcome${v.text.trim()}', size: 148),
+                        Avatar('welcome${v.text.trim()}', size: 112),
                   ),
                 ),
                 Padding(
@@ -101,10 +104,20 @@ class _WelcomePageState extends State<WelcomePage> {
                       ),
                     ),
                     if (widget.onArrive != null) ...[
+                      const SizedBox(height: 24),
+                      Text(
+                        'Already have Supi on another device?',
+                        style: context.type.titleMedium,
+                      ),
+                      const SizedBox(height: 12),
+                      OutlinedButton(
+                        onPressed: () => widget.onArrive!(true),
+                        child: const Text('Link and use both devices'),
+                      ),
                       const SizedBox(height: 8),
-                      TextButton(
-                        onPressed: widget.onArrive,
-                        child: const Text('I have Supi on another device'),
+                      OutlinedButton(
+                        onPressed: () => widget.onArrive!(false),
+                        child: const Text('Move my account here'),
                       ),
                     ],
                   ],

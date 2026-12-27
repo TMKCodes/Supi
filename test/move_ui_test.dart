@@ -24,15 +24,25 @@ void main() {
       a = Device('Aino', [relay]);
     });
 
-    var arrives = false;
+    bool? links;
     await show(
       t,
       null,
-      WelcomePage(onCreate: (_) {}, onArrive: () => arrives = true),
+      WelcomePage(onCreate: (_) {}, onArrive: (l) => links = l),
     );
     await shoot(t, '40-welcome');
-    await t.tap(find.text('I have Supi on another device'));
-    expect(arrives, isTrue);
+    // The window on a computer is lower. Everything has to be visible there.
+    t.view.physicalSize = const Size(928, 1522);
+    await settle(t);
+    await shoot(t, '40-welcome-window');
+    expect(
+      t.getBottomLeft(find.text('Move my account here')).dy,
+      lessThan(761),
+    );
+    await t.tap(find.text('Link and use both devices'));
+    expect(links, isTrue);
+    await t.tap(find.text('Move my account here'));
+    expect(links, isFalse);
 
     // Asks for the passphrase before anything else.
     Safe.memory = 64;
@@ -67,14 +77,19 @@ void main() {
     // The new device, and then the old one.
     late Mover from, to;
     await go(t, () async {
-      to = Mover.arriving(arrived, [relay], (_) async => FakeWire('new'));
+      to = Mover.arriving(
+        arrived,
+        [relay],
+        (_) async => FakeWire('new'),
+        link: false,
+      );
       from = Mover.leaving(Old(a, passphrase: given), [
         relay,
       ], (_) async => FakeWire('old'));
       await until(() => to.online && from.online);
     });
     await show(t, null, MovePage(to, onClose: () {}));
-    expect(find.text('Scan this with the old device'), findsOneWidget);
+    expect(find.text('Scan this with your other device'), findsOneWidget);
     await shoot(t, '42-code');
     await show(t, a.engine, MovePage(from, onClose: () {}), dark: true);
     await t.enterText(find.byType(TextField), 'nonsense');

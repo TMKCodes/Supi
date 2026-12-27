@@ -77,10 +77,10 @@ class _LeavePageState extends State<LeavePage> {
           style: context.type.bodyLarge,
         ),
         const SizedBox(height: 24),
-        const _Step(
+        _Step(
           Icons.install_mobile_outlined,
-          'Install Supi on the other device and choose “I have Supi on another '
-          'device”.',
+          'Install Supi on the other device and choose '
+          '${widget.links ? _linkButton : _moveButton}.',
         ),
         const _Step(
           Icons.wifi,
@@ -105,6 +105,10 @@ class _LeavePageState extends State<LeavePage> {
     ),
   );
 }
+
+// As the start screen says it.
+const _linkButton = '“Link and use both devices”';
+const _moveButton = '“Move my account here”';
 
 class _Step extends StatelessWidget {
   const _Step(this.icon, this.text);
@@ -209,7 +213,7 @@ class _MovePageState extends State<MovePage> {
               : null,
           title: Text(
             !move.leaves
-                ? 'From another device'
+                ? (move.links ? 'Link this $device' : 'Move to this $device')
                 : move.links
                 ? 'Link a device'
                 : 'Move to another device',
@@ -392,16 +396,19 @@ class _MovePageState extends State<MovePage> {
     Text(
       move.leaves
           ? 'Scan this with the new device'
-          : 'Scan this with the old device',
+          : 'Scan this with your other device',
       style: context.type.headlineSmall,
     ),
     const SizedBox(height: 8),
     Text(
       move.leaves
-          ? 'There, choose “I have Supi on another device”, then “Scan or paste '
-                'a code instead”.'
-          : 'There, open Settings and choose “Linked devices” to use both, or '
-                '“Move to another device” to change over.',
+          ? 'There, choose ${move.links ? _linkButton : _moveButton}, then '
+                '“Scan or paste a code instead”.'
+          : move.links
+          ? 'There, open Settings, then “Linked devices” and “Link a device”. '
+                'Both devices then have the same chats.'
+          : 'There, open Settings and choose “Move to another device”. The '
+                'account is then erased from it.',
       style: context.type.bodyLarge!.copyWith(color: context.hues.quiet),
     ),
     if (!move.online) ...[

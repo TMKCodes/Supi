@@ -125,19 +125,24 @@ class _Stop implements Exception {
 class Mover {
   Mover.leaving(Leaving this._old, this.relays, this._openWire)
     : _new = null,
+      _wants = null,
       _lend = null {
     _begin();
   }
 
   Mover.linking(Lending this._lend, this.relays, this._openWire)
     : _new = null,
+      _wants = null,
       _old = null {
     _begin();
   }
 
-  Mover.arriving(Arriving this._new, this.relays, this._openWire)
+  /// [link] is what the user chose here. The other device has to agree, so that
+  /// nobody erases an account that they only wanted to share.
+  Mover.arriving(Arriving this._new, this.relays, this._openWire, {bool? link})
     : _old = null,
-      _lend = null {
+      _lend = null,
+      _wants = link {
     _begin();
   }
 
@@ -151,14 +156,15 @@ class Mover {
   final Leaving? _old;
   final Lending? _lend;
   final Arriving? _new;
+  final bool? _wants;
   final List<String> relays;
   final Future<Wire> Function(Forward? forward) _openWire;
 
   /// Whether this device has the account already.
   bool get leaves => _new == null;
 
-  /// Whether both devices keep the account. The new one learns it late.
-  bool get links => _lend != null || _newcomer != null;
+  /// Whether both devices keep the account.
+  bool get links => _lend != null || (_wants ?? _newcomer != null);
   Newcomer? _newcomer;
 
   MoveStage stage = MoveStage.code;
@@ -501,11 +507,23 @@ class Mover {
       'leaves': leaves,
       'schema': schemaVersion,
       'link': ?_lend?.account,
+      'want': ?_wants,
     });
     final hi = await _hear('hi');
     if (hi['leaves'] == leaves) throw const _Stop(_cut);
     if (leaves && (hi['schema'] as int) < schemaVersion) {
       throw const _Stop('Update Supi on the new device first.');
+    }
+    final theirs = leaves ? hi['want'] as bool? : hi['link'] != null;
+    final mine = leaves ? _lend != null : _wants;
+    if (theirs != null && mine != null && theirs != mine) {
+      throw _Stop(
+        mine
+            ? 'You chose to link here, but to move on the other device. Nothing '
+                  'was changed. Choose the same on both.'
+            : 'You chose to move here, but to link on the other device. Nothing '
+                  'was changed. Choose the same on both.',
+      );
     }
     if (_new != null && hi['link'] != null) {
       final n = _newcomer = Newcomer.make();

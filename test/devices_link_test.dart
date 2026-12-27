@@ -16,7 +16,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'harness.dart';
 import 'large_test.dart' show noise;
 import 'links_test.dart' show FakeWire, allow;
-import 'move_test.dart' show New;
+import 'move_test.dart' show New, Old;
 import 'safe_test.dart' show FakeChip;
 import 'ui_test.dart' show go, loadFonts, settle, shoot, show;
 
@@ -90,8 +90,8 @@ void main() {
 
   Mover from(Main m) =>
       Mover.linking(m, [relay.url], (_) async => FakeWire('old'));
-  Mover to(New n) =>
-      Mover.arriving(n, [relay.url], (_) async => FakeWire('new'));
+  Mover to(New n, {bool? link}) =>
+      Mover.arriving(n, [relay.url], (_) async => FakeWire('new'), link: link);
 
   Future<void> agree(Mover x, Mover y) async {
     await until(
@@ -112,7 +112,7 @@ void main() {
     await begin();
     await a.engine.sendText(b.engine.me, 'before');
     final m = Main(a), n = fresh();
-    final x = from(m), y = to(n);
+    final x = from(m), y = to(n, link: true);
     x.use(y.code);
     await agree(x, y);
     await ended(x, MoveStage.done);
@@ -181,6 +181,26 @@ void main() {
     await until(() => a.engine.ownDevices.length == 1);
     await until(() => !m.copy.existsSync());
     expect(a.engine.canLink, isTrue);
+    await a.engine.sendText(b.engine.me, 'as before');
+    await until(() => b.texts(a.engine.me).contains('as before'));
+  });
+
+  test('linking on one and moving on the other changes nothing', () async {
+    await begin();
+    for (final link in [true, false]) {
+      final n = fresh(), y = to(n, link: link);
+      final x = link
+          ? Mover.leaving(Old(a), [relay.url], (_) async => FakeWire('old'))
+          : from(Main(a));
+      x.use(y.code);
+      await ended(x, MoveStage.failed);
+      await ended(y, MoveStage.failed);
+      expect(x.problem, contains('Choose the same on both'));
+      expect(y.problem, contains('Choose the same on both'));
+      expect(n.engine, isNull);
+      expect(a.closed, isFalse);
+      expect(a.engine.ownDevices, hasLength(1));
+    }
     await a.engine.sendText(b.engine.me, 'as before');
     await until(() => b.texts(a.engine.me).contains('as before'));
   });
@@ -254,10 +274,13 @@ void main() {
     await t.tap(find.text('Continue'));
     expect(given, isNull);
 
-    final y = await t.runAsync(() async => to(fresh()));
+    final y = await t.runAsync(() async => to(fresh(), link: true));
+    await show(t, null, MovePage(y!, onClose: () {}));
+    expect(find.textContaining('“Link a device”'), findsOneWidget);
+    await shoot(t, '58-link-code');
     final x = await t.runAsync(() async => from(Main(a)));
     await show(t, a.engine, MovePage(x!, onClose: () {}));
-    x.use(y!.code);
+    x.use(y.code);
     await go(t, () => until(() => x.stage == MoveStage.compare));
     await settle(t);
     expect(find.text('Yes, link it'), findsOneWidget);

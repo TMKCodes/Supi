@@ -56,6 +56,9 @@ class MiniRelay {
     for (final r in _db.select('SELECT json FROM events')) r['json'] as String,
   ];
 
+  /// Throws away what it holds, for tests.
+  void forget() => _db.execute('DELETE FROM events');
+
   Future<void> _onRequest(HttpRequest req) async {
     if (!WebSocketTransformer.isUpgradeRequest(req)) {
       req.response.headers.contentType = ContentType(

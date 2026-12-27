@@ -49,7 +49,10 @@ class Old implements Leaving {
     final db = openEncrypted(d.path, d.key);
     db.put('moved', '1');
     db.close();
+    await onRetired?.call();
   }
+
+  Future<void> Function()? onRetired;
 
   @override
   Future<void> erase() async {
@@ -271,14 +274,16 @@ void main() {
     () async {
       final old = Old(a);
       final from = leave(old), to = arrive();
+      // Just before it would say so.
+      old.onRetired = () async {
+        for (final w in FakeWire.made) {
+          w.dead = true;
+        }
+        await relay.stop();
+      };
       from.use(to.code);
       await meet(from, to);
       from.confirm(true);
-      await until(() => to.stage == MoveStage.finishing);
-      for (final w in FakeWire.made) {
-        w.dead = true;
-      }
-      await relay.stop();
       await ended(to, MoveStage.unsure);
       expect(arrived.engine, isNull, reason: 'it does not take over by itself');
       expect(old.erased, isFalse);

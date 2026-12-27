@@ -241,7 +241,7 @@ extension Devices on Engine {
     for (final d in to) {
       _queue(
         d,
-        {...payload, if (rev > 0) 'dv': rev},
+        {...payload, 'dv': rev},
         pid: id,
         msg: msg,
         ack: ack,
@@ -318,13 +318,15 @@ extension Devices on Engine {
   /// Two devices that never met need keys from each other. One of them makes an
   /// invite for the other, and devices that know both carry it. Returns whether
   /// there are new mailboxes.
-  Future<bool> _meet() async {
+  ///
+  /// With [again], it makes another one for that device, which lost the first.
+  Future<bool> _meet({String? again}) async {
     var changed = false;
     for (final r in db.select(
       "SELECT id, owner FROM contacts c WHERE send_box IS NULL AND owner != '-' "
-      'AND id > ? AND NOT EXISTS(SELECT 1 FROM mailboxes WHERE expected = c.id '
-      'OR contact = c.id)',
-      [self],
+      'AND id > ? AND (id = ? OR NOT EXISTS(SELECT 1 FROM mailboxes '
+      'WHERE expected = c.id OR contact = c.id))',
+      [self, again],
     )) {
       final to = r['id'] as String;
       final ways = db.select(
@@ -350,6 +352,62 @@ extension Devices on Engine {
     return changed;
   }
 
+  // Versions of Supi from before linked devices confirm the news about them and
+  // throw it away. After an update, they have to hear it again.
+
+  /// Once, after the update that brought linked devices: tells everybody that
+  /// this version knows them, and which lists it has.
+  void _sayHere() {
+    if (db.get('here') != null) return;
+    for (final r in db.select(
+      "SELECT id, owner FROM contacts WHERE send_box IS NOT NULL AND owner != '-'",
+    )) {
+      _queue(r['id'] as String, {
+        't': 'here',
+        'dv': _revOf(r['owner'] as String),
+      });
+    }
+    db.put('here', '1');
+  }
+
+  /// [knows] is the list of this account that [device] has. Older versions do
+  /// not say.
+  void _tellAgain(String device, String account, Object? knows) {
+    if (knows is! int || account == me || account == '-') return;
+    if (knows >= _revOf(me)) return;
+    final waiting = db.select(
+      "SELECT 1 FROM outbox WHERE contact = ? AND closed = 0 AND sends < 2 "
+      "AND payload LIKE '{\"t\":\"devices\"%'",
+      [device],
+    );
+    if (waiting.isNotEmpty) return;
+    _queue(device, {
+      't': 'devices',
+      'list': _listOf(me)!.toJson(),
+      'again': true,
+    });
+  }
+
+  /// Asks those devices of [account] for an invite whose turn it is to make one.
+  void _askToMeet(String account) {
+    for (final r in db.select(
+      'SELECT id FROM contacts WHERE owner = ? AND send_box IS NULL AND id < ?',
+      [account, self],
+    )) {
+      for (final w in db.select(
+        'SELECT id FROM contacts WHERE send_box IS NOT NULL AND owner = ?',
+        [account],
+      )) {
+        _queue(w['id'] as String, {
+          't': 'carry',
+          'to': r['id'],
+          'ask': self,
+          'n': 0,
+        });
+      }
+    }
+  }
+
   Future<bool> _applyCarry(String from, Json p) async {
     final to = p['to'] as String;
     if (to != self) {
@@ -368,11 +426,21 @@ extension Devices on Engine {
       _queue(way?['id'] as String? ?? to, {
         't': 'carry',
         'to': to,
-        'invite': p['invite'],
+        'invite': ?p['invite'],
+        'ask': ?p['ask'],
         'list': ?p['list'],
         'n': n + 1,
       });
       return false;
+    }
+    if (p['ask'] case final String who) {
+      if (from != me && _ownerOf(who) != from) return false;
+      final made =
+          db.select('SELECT count(*) n FROM mailboxes WHERE expected = ?', [
+                who,
+              ]).first['n']
+              as int;
+      return made < 5 && await _meet(again: who);
     }
     final invite = Invite.parse(p['invite'] as String);
     if (invite.isExpired || invite.id == self) return false;

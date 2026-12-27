@@ -142,6 +142,7 @@ class Engine {
     unawaited(
       _tx(() {
             _askWhereMissing();
+            _sayHere();
             return _meet();
           })
           .then((changed) {
@@ -2044,6 +2045,8 @@ class Engine {
       _queue(from, {
         't': 'ack',
         'ids': [pid],
+        // Not yet true for what brings a list along.
+        if (!_bringsList.contains(payload['t'])) 'dv': _revOf(account),
       }, ack: false);
       // The same on every way it can take here.
       final key = '$account:$pid';
@@ -2052,6 +2055,7 @@ class Engine {
       }
       _markSeen(key);
     }
+    _tellAgain(from, account, payload['dv']);
     await _passOn(account, payload);
     return _apply(account, payload, fresh);
   }
@@ -2124,6 +2128,7 @@ class Engine {
       case 'devices':
         _applyTheirList(from, p);
         await _meet();
+        if (p['again'] == true) _askToMeet(from);
         return true;
       case 'carry':
         return _applyCarry(from, p);
@@ -2325,6 +2330,8 @@ class Engine {
     }
     return false;
   }
+
+  static const _bringsList = {'hello', 'devices', 'carry'};
 
   /// These only mean something between devices of the same user.
   static const _ownOnly = {

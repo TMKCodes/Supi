@@ -169,11 +169,12 @@ class Session extends ChangeNotifier {
   void link(String? passphrase) =>
       _move(Mover.linking(LendingApp(this, passphrase), engine!.relays, _wire));
 
-  void arrive() => _move(
+  void arrive(bool link) => _move(
     Mover.arriving(
       ArrivingApp(this),
       relays ?? (publicRelays.toList()..shuffle(Random.secure())),
       _wire,
+      link: link,
     ),
   );
 
