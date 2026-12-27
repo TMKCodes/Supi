@@ -8,7 +8,7 @@ import 'package:burrow/core/mini_relay.dart';
 import 'package:burrow/core/move.dart';
 import 'package:burrow/core/nostr.dart';
 import 'package:burrow/core/safe.dart';
-import 'package:flutter/material.dart' show Icons, Size;
+import 'package:flutter/material.dart' show Icons, Size, SizedBox;
 import 'package:burrow/ui/move.dart';
 import 'package:burrow/ui/settings.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -274,7 +274,8 @@ void main() {
     await t.tap(find.text('Continue'));
     expect(given, isNull);
 
-    final y = await t.runAsync(() async => to(fresh(), link: true));
+    final n = fresh();
+    final y = await t.runAsync(() async => to(n, link: true));
     await show(t, null, MovePage(y!, onClose: () {}));
     expect(find.textContaining('“Link a device”'), findsOneWidget);
     await shoot(t, '58-link-code');
@@ -305,7 +306,14 @@ void main() {
     expect(find.byIcon(Icons.close), findsNothing);
     expect(find.text('Link a device'), findsNothing);
     expect(t.view.physicalSize, isNot(Size.zero));
-    // Lets the last words get out.
-    await go(t, () => Future<void>.delayed(const Duration(seconds: 4)));
+    // No timer may be left when the test ends.
+    await t.pumpWidget(const SizedBox());
+    await go(t, () async {
+      await n.engine!.close();
+      n.engine = null;
+      for (final d in [a, b, c]) {
+        await d.goOffline();
+      }
+    });
   }, timeout: const Timeout(Duration(minutes: 2)));
 }
