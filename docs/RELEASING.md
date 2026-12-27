@@ -1,7 +1,13 @@
 # Make a release
 
-GitHub builds the files when you push a version tag, and puts them in a draft
-release that only maintainers can see. Nothing is public until you publish it.
+GitHub builds the files when a version tag appears, and puts them in the release of
+that tag. This takes about 20 minutes. There are two ways:
+
+- **Make the release on GitHub.** It keeps your title and text, and gets the files and
+  the instructions for installing them. It is public at once, and has no files until
+  the build is done.
+- **Push only the tag.** GitHub then makes a draft that only maintainers can see.
+  Nothing is public until you publish it, so you can try the files first.
 
 | Part | Systems |
 | --- | --- |
@@ -54,19 +60,21 @@ Supi has to be removed from them first, which erases its chats.
        git tag v1.0.1
        git push origin v1.0.1
 
-4. Wait for **Release** to finish on the repository's Actions page.
-5. Open the draft on the Releases page. Install the app on a phone from there, over
+   Or make a new release on the Releases page, with the new tag `v1.0.1` on `main`.
+4. Wait for **Release** to finish on the repository's Actions page. Do not publish a
+   second release for the tag meanwhile.
+5. Open the release or draft on the Releases page. Install the app on a phone from there, over
    the previous version, and check that it opens and the chats are still there. Do
    the same on a computer.
-6. Write what changed at the top of the text, then publish.
+6. Write what changed at the top of the text, then publish if it is a draft.
 
-If something fails, fix it on `main`, delete the draft if there is one, and move
-the tag:
+If the build fails, no files were added. Fix it on `main` and move the tag:
 
     git tag -f v1.0.1
     git push -f origin v1.0.1
 
-Never move the tag of a published release. Make a new version instead.
+Never move the tag of a release that people can already download. Make a new version
+instead.
 
 ## Try it without releasing
 
